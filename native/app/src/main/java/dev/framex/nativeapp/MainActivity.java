@@ -24,6 +24,7 @@ import androidx.media3.ui.PlayerView;
  static final int BG=0xff0b1020,PANEL=0xff172035,WHITE=0xfff6f7fb,MUTED=0xff9eacc3,RED=0xffff3b58;
  final ExecutorService network=Executors.newFixedThreadPool(4);
  final ExecutorService catalogSearch=Executors.newFixedThreadPool(2);
+ final ExecutorService metadataWork=Executors.newFixedThreadPool(2);
  final ExecutorService torrentWork=Executors.newSingleThreadExecutor();
  final Handler main=new Handler(Looper.getMainLooper());
  LinearLayout page,results; TextView status; EditText search; ExoPlayer player; PlayerView playerView;
@@ -48,7 +49,7 @@ import androidx.media3.ui.PlayerView;
  void home(){
   inPlayer=false;page=col();page.setBackgroundColor(BG);page.setPadding(dp(35),dp(20),dp(35),dp(16));setContentView(page);
   LinearLayout top=row();TextView logo=text("FRAME X",30,RED,true);add(top,logo,-2,-2);add(top,text("NATIVE  /  BETA",12,MUTED,true),-2,-2);
-  View gap=new View(this);top.addView(gap,new LinearLayout.LayoutParams(0,1,1));add(top,btn("Início",()->load("")),-2,46);add(top,btn("Favoritos",()->showFavorites()),-2,46);add(top,btn("Sobre",()->about()),-2,46);page.addView(top);
+  View gap=new View(this);top.addView(gap,new LinearLayout.LayoutParams(0,1,1));add(top,btn("Início",()->load("")),-2,46);add(top,btn("Favoritos",()->showFavorites()),-2,46);add(top,btn("Metadados",()->metadataSettings()),-2,46);add(top,btn("Sobre",()->about()),-2,46);page.addView(top);
   add(page,text("O cinema, em outra experiência.",26,WHITE,true),-1,-2);add(page,text("Explore filmes livres e licenciados • reprodução direta por torrent",14,MUTED,false),-1,-2);
   LinearLayout sr=row();search=new EditText(this);search.setSingleLine(true);search.setTextColor(WHITE);search.setHintTextColor(MUTED);search.setHint("Pesquisar por título ou tema");search.setText(query);search.setTextSize(18);search.setInputType(InputType.TYPE_CLASS_TEXT);search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);search.setPadding(dp(14),0,dp(14),0);search.setBackground(focusBg());sr.addView(search,new LinearLayout.LayoutParams(0,dp(48),1));Button go=btn("Buscar",()->load(search.getText().toString().trim()));add(sr,go,125,48);page.addView(sr);
   search.setOnEditorActionListener((v,id,event)->{load(search.getText().toString().trim());((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(search.getWindowToken(),0);go.requestFocus();return true;});
@@ -63,9 +64,13 @@ import androidx.media3.ui.PlayerView;
   for(String source:sources){List<Catalog.Item> group=new ArrayList<>();for(Catalog.Item i:items)if(i.source.equals(source))group.add(i);if(group.isEmpty())continue;
    add(results,text(source,19,WHITE,true),-1,-2);HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);rail.setClipToPadding(false);LinearLayout cards=row();rail.addView(cards);
    for(Catalog.Item item:group){LinearLayout card=col();card.setPadding(dp(10),dp(10),dp(10),dp(10));card.setBackground(focusBg());card.setFocusable(true);card.setOnClickListener(v->details(item));
-    FrameLayout art=new FrameLayout(this);art.setBackground(shape(0xff263551,0));ImageView img=new ImageView(this);img.setScaleType(ImageView.ScaleType.CENTER_CROP);art.addView(img,new FrameLayout.LayoutParams(-1,-1));TextView placeholder=text("▶",36,WHITE,true);placeholder.setGravity(Gravity.CENTER);art.addView(placeholder,new FrameLayout.LayoutParams(-1,-1));card.addView(art,new LinearLayout.LayoutParams(-1,dp(105)));
-    TextView title=text(item.title,16,WHITE,true);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);add(card,title,-1,47);TextView meta=text(item.detail,12,MUTED,false);meta.setMaxLines(1);add(card,meta,-1,-2);add(cards,card,195,190);
-    if(!item.art.isEmpty()){android.graphics.Bitmap cached=images.get(item.art);if(cached!=null){img.setImageBitmap(cached);placeholder.setVisibility(View.GONE);}else network.execute(()->{try{byte[] raw=Catalog.get(item.art,700000);BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(raw,0,raw.length,o);o.inSampleSize=Math.max(1,Math.max(o.outWidth,o.outHeight)/320);o.inJustDecodeBounds=false;android.graphics.Bitmap b=BitmapFactory.decodeByteArray(raw,0,raw.length,o);if(b!=null){images.put(item.art,b);main.post(()->{if(!destroyed){img.setImageBitmap(b);placeholder.setVisibility(View.GONE);}});}}catch(Exception ignored){}});}
+    FrameLayout art=new FrameLayout(this);art.setBackground(shape(0xff263551,0));ImageView img=new ImageView(this);img.setScaleType(ImageView.ScaleType.CENTER_CROP);art.addView(img,new FrameLayout.LayoutParams(-1,-1));TextView placeholder=text("▶",36,WHITE,true);placeholder.setGravity(Gravity.CENTER);art.addView(placeholder,new FrameLayout.LayoutParams(-1,-1));card.addView(art,new LinearLayout.LayoutParams(-1,dp(180)));
+    TextView title=text(item.title,16,WHITE,true);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);add(card,title,-1,47);TextView meta=text(item.detail,12,MUTED,false);meta.setMaxLines(1);add(card,meta,-1,-2);add(cards,card,150,270);
+    loadPoster(item.art,img,placeholder);
+    Runnable enrich=()->{String key=getPreferences(0).getString("tmdb_key","");metadataWork.execute(()->{MovieMetadata.Info info=MovieMetadata.load(item,key);main.post(()->{if(!destroyed&&card.isAttachedToWindow()){title.setText(info.title);loadPoster(info.poster,img,placeholder);}});});};
+    card.setOnFocusChangeListener((v,focused)->{if(focused&&v.getTag()==null){v.setTag(Boolean.TRUE);enrich.run();}});
+    if(group.indexOf(item)<8) {card.setTag(Boolean.TRUE);enrich.run();}
+
    }results.addView(rail);
   }
  }
@@ -82,7 +87,24 @@ import androidx.media3.ui.PlayerView;
   getPreferences(0).edit().putString("favorites",a.toString()).apply();
  }
  void showFavorites(){++searchGeneration;List<Catalog.Item> list=favorites();render(list);status.setText(list.size()+" favoritos salvos");}
- void details(Catalog.Item i){new AlertDialog.Builder(this).setTitle(i.title).setMessage(i.detail+"\n"+i.source+"\n\nReprodução P2P: os participantes da rede podem ver seu IP. Use apenas conteúdos com licença válida.").setPositiveButton("Selecionar vídeo",(d,w)->prepare(i)).setNeutralButton(favorite(i)?"Remover favorito":"Favoritar",(d,w)->toggleFavorite(i)).setNegativeButton("Voltar",null).show();}
+ void loadPoster(String url,ImageView image,TextView placeholder){
+  if(url==null||url.isEmpty())return;image.setTag(url);android.graphics.Bitmap cached=images.get(url);
+  if(cached!=null){image.setImageBitmap(cached);placeholder.setVisibility(View.GONE);return;}
+  network.execute(()->{try{byte[] raw=Catalog.get(url,1800000);BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(raw,0,raw.length,o);o.inSampleSize=Math.max(1,Math.max(o.outWidth,o.outHeight)/640);o.inJustDecodeBounds=false;android.graphics.Bitmap b=BitmapFactory.decodeByteArray(raw,0,raw.length,o);if(b!=null){images.put(url,b);main.post(()->{if(!destroyed&&url.equals(image.getTag())){image.setImageBitmap(b);placeholder.setVisibility(View.GONE);}});}}catch(Exception ignored){}});
+ }
+ void metadataSettings(){
+  EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Chave API v3 do TMDB (opcional)");input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);input.setText(getPreferences(0).getString("tmdb_key",""));
+  LinearLayout layout=col();layout.setPadding(dp(20),dp(12),dp(20),dp(12));add(layout,text("TMDB oferece capas e sinopses em português brasileiro. Obtenha a chave em themoviedb.org/settings/api. Sem chave, usamos a Wikipédia em português e informações locais.",15,WHITE,false),-1,-2);add(layout,input,-1,55);
+  new AlertDialog.Builder(this).setTitle("Serviço de informações dos filmes").setView(layout).setPositiveButton("Salvar",(dialog,w)->{getPreferences(0).edit().putString("tmdb_key",input.getText().toString().trim()).apply();MovieMetadata.CACHE.clear();render(current);}).setNegativeButton("Cancelar",null).show();
+ }
+ void details(Catalog.Item i){
+  LinearLayout panel=row();panel.setPadding(dp(20),dp(12),dp(20),dp(12));panel.setGravity(Gravity.TOP);
+  FrameLayout poster=new FrameLayout(this);poster.setBackground(shape(PANEL,0));ImageView img=new ImageView(this);img.setScaleType(ImageView.ScaleType.FIT_CENTER);poster.addView(img,new FrameLayout.LayoutParams(-1,-1));TextView placeholder=text("▶",30,WHITE,true);placeholder.setGravity(Gravity.CENTER);poster.addView(placeholder,new FrameLayout.LayoutParams(-1,-1));add(panel,poster,150,225);
+  ScrollView scroll=new ScrollView(this);LinearLayout body=col();scroll.addView(body);panel.addView(scroll,new LinearLayout.LayoutParams(0,dp(260),1));
+  TextView title=text(i.title,24,WHITE,true),description=text("Carregando sinopse…",16,WHITE,false),credit=text(i.source,12,MUTED,false);add(body,title,-1,-2);add(body,text(i.detail,14,MUTED,false),-1,-2);add(body,text("Sinopse",17,WHITE,true),-1,-2);add(body,description,-1,-2);add(body,credit,-1,-2);add(body,text("Reprodução P2P: os outros pares podem visualizar seu IP.",12,MUTED,false),-1,-2);
+  AlertDialog dialog=new AlertDialog.Builder(this).setView(panel).setPositiveButton("Assistir / escolher qualidade",(d,w)->prepare(i)).setNeutralButton(favorite(i)?"Remover favorito":"Favoritar",(d,w)->toggleFavorite(i)).setNegativeButton("Voltar",null).create();dialog.show();loadPoster(i.art,img,placeholder);
+  String key=getPreferences(0).getString("tmdb_key","");metadataWork.execute(()->{MovieMetadata.Info info=MovieMetadata.load(i,key);main.post(()->{if(!destroyed&&dialog.isShowing()){title.setText(info.title);description.setText(info.synopsis);credit.setText(info.details+"\n"+info.credit+"\nFonte do vídeo: "+i.source);loadPoster(info.poster,img,placeholder);}});});
+ }
  void prepare(Catalog.Item item){
   int token=++generation;ProgressDialog dialog=new ProgressDialog(this);dialog.setMessage("Obtendo arquivos do torrent…");dialog.setCancelable(true);dialog.setOnCancelListener(d->generation++);dialog.show();
   torrentWork.execute(()->{TorrentEngine e=null;try{
@@ -114,5 +136,5 @@ import androidx.media3.ui.PlayerView;
  void stopPlayer(){++generation;TorrentEngine e=engine;if(e!=null)e.closed=true;if(player!=null){player.release();player=null;}engine=null;if(e!=null)torrentWork.execute(e::close);inPlayer=false;home();}
  @Override public void onBackPressed(){if(inPlayer)stopPlayer();else super.onBackPressed();}
  @Override protected void onStop(){super.onStop();if(player!=null)player.pause();}
- @Override protected void onDestroy(){destroyed=true;generation++;TorrentEngine e=engine;if(e!=null)e.closed=true;if(player!=null)player.release();if(e!=null)torrentWork.execute(e::close);network.shutdownNow();catalogSearch.shutdownNow();torrentWork.shutdown();main.removeCallbacksAndMessages(null);super.onDestroy();}
+ @Override protected void onDestroy(){destroyed=true;generation++;TorrentEngine e=engine;if(e!=null)e.closed=true;if(player!=null)player.release();if(e!=null)torrentWork.execute(e::close);network.shutdownNow();catalogSearch.shutdownNow();metadataWork.shutdownNow();torrentWork.shutdown();main.removeCallbacksAndMessages(null);super.onDestroy();}
 }

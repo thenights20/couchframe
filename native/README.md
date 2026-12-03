@@ -4,3 +4,6 @@ Build: ./gradlew -p native :app:assembleRelease
 
 ## Atualização 0.2
 Busca com normalização de acentos e termos em português para filmes livres. Terceira fonte: amostras licenciadas oficiais do µTorrent, alternativas para três títulos já existentes, não três novos filmes. Internet Archive aceita também a licença histórica de domínio público, filtra licenças por URL e exige formato torrent no resultado. Links binários alternativos e disponibilidade de pares ainda não verificados em TV.
+
+## 0.3 — Metadados e interface
+Cartões verticais com títulos, capas e detalhes; TMDB v3 opcional (chave informada localmente no menu Metadados), language=pt-BR, correspondência conservadora por título/ano. Wikipédia em português e resumos originais de quatro filmes livres como fallback. Crédito da fonte nos detalhes. A chave não está embutida no APK. Nem todo título possui capa ou sinopse em português. Catálogos de reprodução continuam restritos a obras com distribuição autorizada; os quinze sites enviados não foram integrados por falta de confirmação de direitos de distribuição. Não há teste físico ainda.

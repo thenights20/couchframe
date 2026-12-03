@@ -32,4 +32,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "native-v0.2.${GITHUB_RUN_NUMBER}-beta" FrameX-Native-TV-beta.apk FrameX-Native-TV-beta.apk.sha256 --target "$GITHUB_SHA" --prerelease --title "FrameX Native TV • Beta" --notes "Aplicativo nativo independente para conteúdos com distribuição autorizada. Pesquisa em três fontes autorizadas, player Media3 e BitTorrent. Sem testes físicos; assinatura de teste. Não substitui o FrameXTV antigo."
+          gh release create "native-v0.3.${GITHUB_RUN_NUMBER}-beta" FrameX-Native-TV-beta.apk FrameX-Native-TV-beta.apk.sha256 --target "$GITHUB_SHA" --prerelease --title "FrameX Native TV • Beta" --notes "Aplicativo nativo independente para conteúdos com distribuição autorizada. Capas verticais, detalhes e sinopses PT-BR, integração opcional TMDB e fallback Wikipédia; fontes de reprodução autorizadas, player Media3 e BitTorrent. Sem testes físicos; assinatura de teste. Não substitui o FrameXTV antigo."
