@@ -96,8 +96,8 @@ import androidx.media3.ui.PlayerView;
   labels.add("Desativar legendas");new AlertDialog.Builder(this).setTitle("Áudio e legendas disponíveis").setItems(labels.toArray(new String[0]),(d,w)->{if(player==null)return;TrackSelectionParameters.Builder b=player.getTrackSelectionParameters().buildUpon();if(w==overrides.size())b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true);else b.setTrackTypeDisabled(types.get(w),false).setOverrideForType(overrides.get(w));player.setTrackSelectionParameters(b.build());}).setNegativeButton("Fechar",null).show();
  }
  void message(String title,String msg){if(!destroyed)new AlertDialog.Builder(this).setTitle(title).setMessage(msg==null?"Erro desconhecido.":msg).setPositiveButton("OK",null).show();}
- void stopPlayer(){++generation;if(player!=null){player.release();player=null;}TorrentEngine e=engine;engine=null;if(e!=null)torrentWork.execute(e::close);inPlayer=false;home();}
+ void stopPlayer(){++generation;TorrentEngine e=engine;if(e!=null)e.closed=true;if(player!=null){player.release();player=null;}engine=null;if(e!=null)torrentWork.execute(e::close);inPlayer=false;home();}
  @Override public void onBackPressed(){if(inPlayer)stopPlayer();else super.onBackPressed();}
  @Override protected void onStop(){super.onStop();if(player!=null)player.pause();}
- @Override protected void onDestroy(){destroyed=true;generation++;if(player!=null)player.release();TorrentEngine e=engine;if(e!=null)torrentWork.execute(e::close);network.shutdownNow();torrentWork.shutdown();main.removeCallbacksAndMessages(null);super.onDestroy();}
+ @Override protected void onDestroy(){destroyed=true;generation++;TorrentEngine e=engine;if(e!=null)e.closed=true;if(player!=null)player.release();if(e!=null)torrentWork.execute(e::close);network.shutdownNow();torrentWork.shutdown();main.removeCallbacksAndMessages(null);super.onDestroy();}
 }
