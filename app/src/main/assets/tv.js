@@ -271,7 +271,17 @@
           adaptive.currentLevel = -1; state.qualityChosen = true;
         }
       } catch (_) {}
-      // For other players, preserve their default adaptive behavior.
+      // Prefer a clearly labeled automatic option when the player exposes a select.
+      var selects = document.querySelectorAll('select');
+      for (var i=0;i<selects.length;i++) {
+        var select=selects[i], name=(select.name+' '+select.id+' '+(select.getAttribute('aria-label')||'')).toLowerCase();
+        if (!/quality|qualidade|resolution|resolu[cç][aã]o/.test(name)) continue;
+        var auto=Array.from(select.options).find(function(o){return !o.disabled && /^(auto|automatic|autom[aá]tica|adaptativa)$/i.test(o.textContent.trim());});
+        if (auto) {
+          if(select.value!==auto.value){select.value=auto.value;select.dispatchEvent(new Event('change',{bubbles:true}));}
+          state.qualityChosen=true;
+        }
+      }
       return;
     }
     state.qualityChecks++;
@@ -439,14 +449,30 @@
       } catch (_) {}
     }, 12000);
   }
-  function maybeNext(v) {
-    if (!cfg.next || !TOP || !/^\/watch(?:\/|$)/.test(location.pathname) || v.duration < 90) return;
+  function nextEpisode() {
+    if (!cfg.next || !TOP || !/^\/watch(?:\/|$)/.test(location.pathname)) return;
     // Only an explicit, visible next-episode control; never guess an episode URL.
     var buttons = document.querySelectorAll('button,a[href],[role="button"]');
     for (var i=0;i<buttons.length;i++) {
       var b=buttons[i], label=(b.getAttribute('aria-label') || b.textContent || '').trim();
       if (/^(next episode|próximo episódio)$/i.test(label) && !b.disabled && b.getBoundingClientRect().width > 0) { b.click(); return; }
     }
+  }
+  function maybeNext(v) {
+    if (!cfg.next || v.duration < 90 || !v.ended) return;
+    if (TOP) nextEpisode();
+    else if (window.parent === window.top) {
+      try { window.parent.postMessage({tvEpisodeEnded: true}, '*'); } catch (_) {}
+    }
+  }
+  function positionCaptions(v) {
+    if (!cfg.subtitlePosition || cfg.subtitlePosition === 'default') return;
+    trackList(v.textTracks).forEach(function(t){
+      if (t.kind !== 'subtitles' && t.kind !== 'captions') return;
+      trackList(t.activeCues).forEach(function(cue){
+        try { if ('snapToLines' in cue) { cue.snapToLines=false; cue.line=cfg.subtitlePosition==='upper' ? 12 : 88; } } catch (_) {}
+      });
+    });
   }
   function attachVideo(v) {
     if (v.__tvPlaybackAttached) return;
@@ -458,6 +484,7 @@
     v.addEventListener('error', function(){recovery(v);});
     v.addEventListener('pause', function(){clearTimeout(v.__tvRecoveryTimer);saveProgress(v,false);});
     v.addEventListener('timeupdate',function(){
+      positionCaptions(v);
       if(Date.now()-(v.__tvSavedAt||0)>15000){v.__tvSavedAt=Date.now();saveProgress(v,false);}
     });
     v.addEventListener('ended',function(){clearTimeout(v.__tvRecoveryTimer);saveProgress(v,true);maybeNext(v);});
@@ -1052,6 +1079,10 @@
       if (TOP && fs) return;
       if (TOP) userMoved = true;
       if (!move(d.tvNav, false, from)) bubble(d.tvNav);
+    }
+    if (TOP && d.tvEpisodeEnded === true && cfg.next) {
+      var player = document.querySelector('iframe[data-testid="player-iframe"]');
+      if (player && player.contentWindow === ev.source && /^https:\/\//.test(ev.origin)) nextEpisode();
     }
     if (TOP && typeof d.tvPlaying === 'boolean' && childFrame(ev.source)) {
       call('playing', d.tvPlaying);
