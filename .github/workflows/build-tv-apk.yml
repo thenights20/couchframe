@@ -2,7 +2,7 @@ name: Build TV test APK
 
 on:
   push:
-    branches: [main, 'fix/tv-ads-dpad']
+    branches: [main, 'fix/player-floating-ads']
   workflow_dispatch:
 
 permissions:
@@ -37,6 +37,9 @@ jobs:
 
       - name: Check injected JavaScript syntax
         run: node --check app/src/main/assets/tv.js
+
+      - name: Test floating ad regression fixtures
+        run: node --test tests/floating-ads.test.cjs
 
       - name: Set up JDK
         uses: actions/setup-java@v4
