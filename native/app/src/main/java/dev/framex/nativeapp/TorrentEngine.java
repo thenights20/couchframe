@@ -15,7 +15,7 @@ import androidx.media3.datasource.*;
  static class Video{
   final int index;final String path;final long size,offset;
   Video(int i,String p,long s,long o){index=i;path=p;size=s;offset=o;}
-  String label(){return new File(path).getName()+"  •  "+String.format(Locale.US,"%.2f GB",size/1073741824.0);}
+  String label(){return SourceHealth.resolution(path)+" • "+new File(path).getName()+"  •  "+String.format(Locale.US,"%.2f GB",size/1073741824.0);}
  }
  TorrentEngine(File root,byte[] data)throws Exception{
   this.root=root; if(!root.mkdirs()&&!root.isDirectory())throw new IOException("Cache indisponível");
@@ -39,7 +39,7 @@ import androidx.media3.datasource.*;
   if(handle==null)throw new IOException("Não foi possível iniciar o torrent.");
   Priority[] priorities=Priority.array(Priority.IGNORE,info.numFiles());priorities[v.index]=Priority.DEFAULT;handle.prioritizeFiles(priorities);handle.resume();
  }
- String stats(){try{if(handle==null||closed)return "";TorrentStatus st=handle.status();return String.format(Locale.US,"%.1f MB/s • %d pares",st.downloadRate()/1048576.0,st.numPeers());}catch(Exception e){return "";}}
+ String stats(){try{if(handle==null||closed)return "";TorrentStatus st=handle.status();return String.format(Locale.US,"%.1f MB/s • %d seeds conectados • %d pares",st.downloadRate()/1048576.0,st.numSeeds(),st.numPeers());}catch(Exception e){return "";}}
  synchronized void prioritize(long pos){
   if(closed||handle==null)return;
   int first=(int)((selected.offset+pos)/info.pieceLength());
