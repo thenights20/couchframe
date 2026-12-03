@@ -30,6 +30,11 @@ import androidx.media3.ui.PlayerView;
  String query="";List<Catalog.Item> current=new ArrayList<>(); volatile boolean destroyed;
  final android.util.LruCache<String,android.graphics.Bitmap> images=new android.util.LruCache<String,android.graphics.Bitmap>(12*1024*1024){@Override protected int sizeOf(String k,android.graphics.Bitmap b){return b.getByteCount();}};
  int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
+ @Override protected void attachBaseContext(Context base){
+  Locale locale=new Locale("pt","BR");Locale.setDefault(locale);
+  android.content.res.Configuration configuration=new android.content.res.Configuration(base.getResources().getConfiguration());
+  configuration.setLocale(locale);super.attachBaseContext(base.createConfigurationContext(configuration));
+ }
  @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);hideBars();home();load("");}
  void hideBars(){getWindow().getDecorView().setSystemUiVisibility(5894);}
  LinearLayout col(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -65,9 +70,19 @@ import androidx.media3.ui.PlayerView;
   }
  }
  void about(){new AlertDialog.Builder(this).setTitle("FrameX Native • Beta").setMessage("Sem WebView, sem anúncios próprios. Catálogos: WebTorrent Free Torrents e Internet Archive. Confira a licença e a validade no seu país. O protocolo P2P compartilha fragmentos com outros pares e expõe seu IP. O desempenho depende da disponibilidade de fontes, do aparelho e do formato do vídeo.").setPositiveButton("Entendi",null).show();}
- boolean favorite(Catalog.Item i){return getPreferences(0).getBoolean("fav:"+i.id,false);}
- void showFavorites(){++searchGeneration;List<Catalog.Item> list=new ArrayList<>();for(Catalog.Item i:current)if(favorite(i))list.add(i);for(Catalog.Item i:Catalog.web(""))if(favorite(i)&&list.stream().noneMatch(x->x.id.equals(i.id)))list.add(i);render(list);status.setText("Favoritos dos resultados atuais");}
- void details(Catalog.Item i){new AlertDialog.Builder(this).setTitle(i.title).setMessage(i.detail+"\n"+i.source+"\n\nReprodução P2P: os participantes da rede podem ver seu IP. Use apenas conteúdos com licença válida.").setPositiveButton("Selecionar vídeo",(d,w)->prepare(i)).setNeutralButton(favorite(i)?"Remover favorito":"Favoritar",(d,w)->getPreferences(0).edit().putBoolean("fav:"+i.id,!favorite(i)).apply()).setNegativeButton("Voltar",null).show();}
+ List<Catalog.Item> favorites(){
+  List<Catalog.Item> list=new ArrayList<>();
+  try{org.json.JSONArray a=new org.json.JSONArray(getPreferences(0).getString("favorites","[]"));
+   for(int j=0;j<a.length();j++){org.json.JSONObject o=a.getJSONObject(j);list.add(new Catalog.Item(o.getString("id"),o.getString("title"),o.getString("detail"),o.getString("torrent"),o.getString("art"),o.getString("source")));}
+  }catch(Exception ignored){}return list;
+ }
+ boolean favorite(Catalog.Item i){return favorites().stream().anyMatch(x->x.id.equals(i.id));}
+ void toggleFavorite(Catalog.Item i){List<Catalog.Item> list=favorites();if(!list.removeIf(x->x.id.equals(i.id)))list.add(0,i);
+  org.json.JSONArray a=new org.json.JSONArray();for(Catalog.Item x:list){if(a.length()>=100)break;try{org.json.JSONObject o=new org.json.JSONObject();o.put("id",x.id);o.put("title",x.title);o.put("detail",x.detail);o.put("torrent",x.torrent);o.put("art",x.art);o.put("source",x.source);a.put(o);}catch(Exception ignored){}}
+  getPreferences(0).edit().putString("favorites",a.toString()).apply();
+ }
+ void showFavorites(){++searchGeneration;List<Catalog.Item> list=favorites();render(list);status.setText(list.size()+" favoritos salvos");}
+ void details(Catalog.Item i){new AlertDialog.Builder(this).setTitle(i.title).setMessage(i.detail+"\n"+i.source+"\n\nReprodução P2P: os participantes da rede podem ver seu IP. Use apenas conteúdos com licença válida.").setPositiveButton("Selecionar vídeo",(d,w)->prepare(i)).setNeutralButton(favorite(i)?"Remover favorito":"Favoritar",(d,w)->toggleFavorite(i)).setNegativeButton("Voltar",null).show();}
  void prepare(Catalog.Item item){
   int token=++generation;ProgressDialog dialog=new ProgressDialog(this);dialog.setMessage("Obtendo arquivos do torrent…");dialog.setCancelable(true);dialog.setOnCancelListener(d->generation++);dialog.show();
   torrentWork.execute(()->{TorrentEngine e=null;try{
