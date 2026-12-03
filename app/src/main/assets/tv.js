@@ -73,60 +73,123 @@
   function area(r) { return r.width * r.height; }
   function screenArea() { return innerWidth * innerHeight; }
 
-  // ---------------------------------------------------------------- floating ads (catalog only)
+  // ---------------------------------------------------------------- floating ads (catalog and player)
   var AD_CARD = '[data-tv-ad="1"]';
   function isAdCard(el) { return !!(el && el.closest && el.closest(AD_CARD)); }
-  if (TOP) {
-    var adTimer = null;
-    function hideFloatingAds() {
-      if (cfg.ads === false || !document.body || document.hidden || location.pathname.indexOf('/watch') === 0) return;
-      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      var node, checked = 0;
-      while ((node = walker.nextNode()) && checked++ < 16000) {
-        if (!/^(ad|advertisement|sponsored|anúncio|patrocinado)$/i.test(node.nodeValue.trim())) continue;
-        for (var p = node.parentElement, depth = 0; p && p !== document.body && depth < 7; p = p.parentElement, depth++) {
-          if (isAdCard(p)) break;
-          if (p.closest('[data-testid="media-card"],[data-testid="player-iframe"]') ||
-              p.querySelector('video,[data-testid="media-card"],[data-testid="discovery-rail"]')) break;
-          var r = p.getBoundingClientRect();
-          if (r.width < 100 || r.height < 48 || r.width > innerWidth * 0.85 || r.height > innerHeight * 0.65) continue;
-          var controls = p.querySelectorAll('button,a,[role="button"],[aria-label],[title]');
-          var close = false, open = false;
-          for (var i = 0; i < controls.length; i++) {
-            var c = controls[i];
-            var label = ((c.getAttribute('aria-label') || '') + ' ' + (c.getAttribute('title') || '') + ' ' + (c.textContent || '')).trim();
-            if (/close|dismiss|fechar|^[×✕✖x]$/i.test(label)) close = true;
-            if (/\b(open|abrir|shop now|comprar|saiba mais)\b/i.test(label)) open = true;
-          }
-          var adText = p.innerText || '';
-          if (!close && /(?:^|\n)\s*[×✕✖x]\s*(?:\n|$)/i.test(adText)) close = true;
-          if (!open && /(?:^|\n)\s*(open|abrir)\s*[→➜]?\s*(?:\n|$)/i.test(adText)) open = true;
-          if (!close || !open) continue;
-          var floating = false;
-          for (var a = p; a && a !== document.body; a = a.parentElement) {
-            if (/^(fixed|absolute)$/.test(getComputedStyle(a).position)) { floating = true; break; }
-          }
-          if (!floating) continue;
-          var hadFocus = p.contains(document.activeElement);
-          p.setAttribute('data-tv-ad', '1');
-          p.setAttribute('aria-hidden', 'true');
-          p.setAttribute('inert', '');
-          if (hadFocus) { document.activeElement.blur(); focusInitial(document); }
-          break;
-        }
-      }
-    }
-    function scheduleAds() {
-      if (adTimer !== null) return;
-      adTimer = setTimeout(function () { adTimer = null; hideFloatingAds(); }, 220);
-    }
-    function startAds() {
-      scheduleAds();
-      new MutationObserver(scheduleAds).observe(document.body, { subtree: true, childList: true, characterData: true });
-    }
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startAds, { once: true });
-    else startAds();
+  var adTimer = null;
+  var adCount = 0;
+  var adRoots = new WeakSet();
+  var adObserver = null;
+  var adOpen = /^(open|abrir|shop now|comprar|saiba mais)\s*[→➜➝›»]?\s*$/i;
+  var adClose = /^(close|dismiss|fechar|close ad|dismiss ad|fechar anúncio|[×✕✖x])$/i;
+  var adLabel = /^(ad|advertisement|sponsored|anúncio|patrocinado)$/im;
+
+  function adElementLabel(el) {
+    return ((el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '')).trim();
   }
+  function adParent(el) {
+    return el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+  }
+  function adFloating(el) {
+    for (var p=el; p && p!==document.body; p=adParent(p)) {
+      var cs=getComputedStyle(p);
+      if (cs.position==='fixed' || cs.position==='absolute' ||
+          (cs.position==='sticky' && cs.zIndex!=='auto')) return true;
+    }
+    // Some compact advertising iframes lay their cards out in normal flow.
+    return !TOP && innerWidth <= 640 && innerHeight <= 500;
+  }
+  function hasAdImage(el, r) {
+    var images=el.querySelectorAll('img,[role="img"],[style*="background-image"]');
+    for (var i=0;i<images.length;i++) {
+      var box=images[i].getBoundingClientRect();
+      if (box.width>=18 && box.height>=18 && box.width<=r.width*0.6 && box.height<=r.height*0.85) return true;
+    }
+    return false;
+  }
+  function hasAdClose(el,r) {
+    var controls=el.querySelectorAll('button,a,[role="button"],[aria-label],[title],svg,span');
+    for (var i=0;i<controls.length;i++) {
+      var c=controls[i], b=c.getBoundingClientRect();
+      if (b.width<3 || b.height<3 || b.width>64 || b.height>64) continue;
+      if (adClose.test(adElementLabel(c))) return true;
+      // An unlabeled close icon in a corner of a compact product card.
+      if ((c.tagName.toLowerCase()==='svg' || c.querySelector('svg')) &&
+          b.right>=r.right-64 && b.top<=r.top+55 && b.left>=r.left+r.width*0.65) return true;
+    }
+    return false;
+  }
+  function adCardFor(action) {
+    for (var p=action,depth=0;p && p!==document.body && p!==document.documentElement && depth<9;p=adParent(p),depth++) {
+      if (isAdCard(p)) return null;
+      if (p.closest('[data-testid="media-card"],[data-testid="discovery-rail"]') ||
+          p.matches('video,iframe,[data-tvf="player"],[data-testid="player-iframe"]') ||
+          p.querySelector('video,iframe,[data-tvf="player"],[data-testid="media-card"],[data-testid="discovery-rail"],[data-testid="player-iframe"]')) return null;
+      var r=p.getBoundingClientRect();
+      if (r.width<100 || r.height<48 || r.width>innerWidth*(TOP?0.85:1.01) || r.height>innerHeight*(TOP?0.65:1.01)) continue;
+      if (!adFloating(p) || !hasAdClose(p,r)) continue;
+      var text=(p.innerText || p.textContent || '').trim();
+      // The second ad format has no "Ad" label. Require the product thumbnail,
+      // a distinct Open CTA, a close icon and an overlay; never hide a video container.
+      if (!adLabel.test(text) && !hasAdImage(p,r)) continue;
+      return p;
+    }
+    return null;
+  }
+  function markAdCard(p) {
+    var active=document.activeElement;
+    var hadFocus=active && p.contains(active);
+    p.setAttribute('data-tv-ad','1');
+    p.setAttribute('aria-hidden','true');
+    p.setAttribute('inert','');
+    // Inline important also works inside open shadow roots.
+    p.style.setProperty('display','none','important');
+    p.style.setProperty('pointer-events','none','important');
+    adCount++;
+    if (hadFocus) {
+      active.blur();
+      if (typeof focusInitial==='function') focusInitial(modalScope());
+    }
+  }
+  function scanAdRoot(root) {
+    if (!root || !root.querySelectorAll) return;
+    if (adObserver && !adRoots.has(root)) {
+      adRoots.add(root);
+      adObserver.observe(root,{subtree:true,childList:true,characterData:true});
+    }
+    var walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    var node,checked=0;
+    while ((node=walker.nextNode()) && checked++<24000) {
+      if (!adOpen.test(node.nodeValue.trim())) continue;
+      var action=node.parentElement;
+      if (!action || isAdCard(action)) continue;
+      var card=adCardFor(action);
+      if (card) markAdCard(card);
+    }
+    // Ads can be mounted in a web component. Only inspect accessible open roots.
+    var els=root.querySelectorAll('*');
+    for (var i=0;i<els.length && i<12000;i++) {
+      if (els[i].shadowRoot) scanAdRoot(els[i].shadowRoot);
+    }
+  }
+  function hideFloatingAds() {
+    if (cfg.ads===false || !document.body || document.hidden) return;
+    scanAdRoot(document.body);
+  }
+  function scheduleAds() {
+    if (cfg.ads===false || adTimer!==null) return;
+    adTimer=setTimeout(function(){adTimer=null;hideFloatingAds();},250);
+  }
+  function startAds() {
+    if (cfg.ads===false || !document.body) return;
+    adObserver=new MutationObserver(scheduleAds);
+    scheduleAds();
+    // Detect reinserted cards and changes to style, not just new text nodes.
+    setInterval(function(){if(!document.hidden) scheduleAds();},2200);
+    document.addEventListener('visibilitychange',scheduleAds);
+  }
+  if (document.readyState==='loading') document.addEventListener('DOMContentLoaded',startAds,{once:true});
+  else startAds();
 
   // ---------------------------------------------------------------- styles
 
@@ -691,7 +754,7 @@
     var ms = document.querySelectorAll(MODAL);
     for (var i = ms.length - 1; i >= 0; i--) {
       var m = ms[i], r = m.getBoundingClientRect();
-      if (r.width < 2 || r.height < 2 || !inViewport(r) || m.closest('[aria-hidden="true"]')) continue;
+      if (isAdCard(m) || r.width < 2 || r.height < 2 || !inViewport(r) || m.closest('[aria-hidden="true"]')) continue;
       if (getComputedStyle(m).visibility === 'hidden') continue;
       if (m.querySelector(SEL)) return m;
     }
