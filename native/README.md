@@ -10,3 +10,6 @@ Cartões verticais com títulos, capas e detalhes; TMDB v3 opcional (chave infor
 
 ## 0.4
 Três consultas em paralelo, resultados agrupados por título normalizado e ano (sem ano mantém itens separados). Tela de fontes por filme, verificação dos metadados de torrent, resolução inferida do nome do arquivo e contagem de seeders/leechers por scrape UDP somente no tracker público opentrackr quando presente no torrent autorizado. Sem contagem inventada: demais trackers ou falhas = não informado. Durante a reprodução exibe seeds conectados, pares e velocidade. Não há garantia de segurança nem licença verificada independentemente. TMDB oficial ainda precisa de chave própria; Wikipédia PT e resumos locais funcionam sem chave. Nenhuma credencial de terceiros incluída. Sem teste em TV.
+
+## 0.5
+Legendas SRT/VTT externas por seletor de arquivo; OpenSubtitles oficial com chave própria opcional, busca em PT-BR por título e ano (não por hash), seleção manual e tentativa de pesquisa automática quando não há faixa em português. Download sujeito a limites, sincronização não garantida. Nenhuma chave incorporada. Metadados adicionais do Internet Archive quando idioma português é declarado; mantém TMDB opcional e Wikipédia. TVmaze, sincronização Trakt, pular abertura e organização completa de séries ficam pendentes. Testes físicos pendentes.

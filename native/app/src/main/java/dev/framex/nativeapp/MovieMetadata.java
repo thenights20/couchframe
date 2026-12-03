@@ -41,6 +41,16 @@ final class MovieMetadata {
    return new Info(t.replaceFirst(" \\(filme\\)$",""),p,s,"","Wikipédia em português • CC BY-SA • "+o.optString("fullurl"));
   }return null;
  }
+ static Info archiveInfo(Catalog.Item i)throws Exception{
+  if(!i.id.startsWith("ia:"))return null;String id=i.id.substring(3);
+  if(!id.matches("[A-Za-z0-9_.-]{1,180}"))return null;
+  JSONObject d=json(Uri.parse("https://archive.org/metadata/"+id)).getJSONObject("metadata");
+  String language=d.optString("language","").toLowerCase(Locale.ROOT);
+  if(!language.matches("(?s).*(?:\\bpor\\b|\\bpt\\b|portuguese|português).*"))return null;
+  String synopsis=android.text.Html.fromHtml(d.optString("description",""),android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim();
+  if(synopsis.isEmpty())return null;if(synopsis.length()>1600)synopsis=synopsis.substring(0,1600)+"…";
+  return new Info(i.title,i.art,synopsis,year(i),"Internet Archive • descrição do catálogo; idioma declarado português");
+ }
  static Info local(Catalog.Item i){
   String id=i.id.replaceFirst("^(web|ut):","");String s="";
   switch(id){
@@ -55,6 +65,7 @@ final class MovieMetadata {
   String cacheKey=i.id+"|"+(!key.isEmpty()?"tmdb":"wiki");Info old=CACHE.get(cacheKey);if(old!=null)return old;
   Info info=null;if(!key.isEmpty())try{info=tmdb(i,key);}catch(Exception ignored){}
   if(info==null)try{info=wiki(i);}catch(Exception ignored){}
+  if(info==null)try{info=archiveInfo(i);}catch(Exception ignored){}
   if(info==null)info=local(i);
   if(CACHE.size()>400)CACHE.clear();CACHE.put(cacheKey,info);return info;
  }
