@@ -1116,6 +1116,7 @@
     }
     if (location.href !== lastHref) {
       lastHref = location.href;
+      try { if (window.TVNative) window.TVNative.postMessage('page:' + location.href); } catch (_) {}
       routeAt = Date.now();
       userMoved = false;
       restore = memory[pageKey()] || null;
@@ -1151,6 +1152,12 @@
   new MutationObserver(function () { domChanged = true; }).observe(document, { childList: true, subtree: true });
   var lastFollow = -1e9;
   var menuOpen = false;
+  if (TOP) {
+    document.addEventListener('visibilitychange',function(){
+      if (!document.hidden) { scheduleAds(); tick(); }
+      else document.querySelectorAll('video').forEach(function(v){saveProgress(v,false);});
+    });
+  }
   setInterval(function () { if (!document.hidden) tick(); }, cfg.performance === false ? 500 : 800);
 
   document.addEventListener('focusin', function (e) { if (e.target !== document.body) mark(e.target); });
