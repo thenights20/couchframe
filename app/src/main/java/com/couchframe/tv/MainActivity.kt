@@ -90,7 +90,8 @@ class MainActivity : Activity() {
         Triple("subtitles", "Legendas", listOf("auto" to "Português quando necessário", "off" to "Padrão do player")),
         Triple("subtitleSize", "Tamanho da legenda", listOf("normal" to "Normal", "large" to "Grande", "small" to "Pequena")),
         Triple("subtitleColor", "Cor da legenda", listOf("default" to "Padrão", "yellow" to "Amarela")),
-        Triple("subtitleBackground", "Fundo da legenda", listOf("default" to "Padrão", "solid" to "Preto"))
+        Triple("subtitleBackground", "Fundo da legenda", listOf("default" to "Padrão", "solid" to "Preto")),
+        Triple("subtitlePosition", "Posição da legenda", listOf("default" to "Padrão", "lower" to "Inferior", "upper" to "Superior"))
     )
     private val toggleRows = listOf(
         "resume" to "Retomar reprodução", "recover" to "Recuperar conexão",
