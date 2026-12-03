@@ -2,7 +2,7 @@ name: Build TV test APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/tv-ads-dpad']
   workflow_dispatch:
 
 permissions:
@@ -30,8 +30,8 @@ jobs:
           grep -q 'setAcceptThirdPartyCookies(web, false)' app/src/main/java/com/couchframe/tv/MainActivity.kt
           grep -q 'Pressione VOLTAR novamente' app/src/main/res/values/strings.xml
           grep -q 'Não foi possível acessar o FrameXTV' app/src/main/java/com/couchframe/tv/MainActivity.kt
-          grep -q 'maximumQuality: true' app/src/main/assets/tv.js
-          grep -q 'brazilianAudio: true' app/src/main/assets/tv.js
+          grep -q "maximumQuality: cfg.quality" app/src/main/assets/tv.js
+          grep -q 'brazilianAudio: cfg.audio' app/src/main/assets/tv.js
           grep -q 'infoDurationMs: 10000' app/src/main/assets/tv.js
           grep -q 'showPlaybackInfo' app/src/main/java/com/couchframe/tv/MainActivity.kt
 
@@ -60,6 +60,22 @@ jobs:
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Configure persistent signing when available
+        shell: bash
+        env:
+          TV_KEYSTORE: ${{ secrets.TV_KEYSTORE_BASE64 }}
+          TV_STORE_PASSWORD: ${{ secrets.TV_STORE_PASSWORD }}
+          TV_KEY_ALIAS: ${{ secrets.TV_KEY_ALIAS }}
+          TV_KEY_PASSWORD: ${{ secrets.TV_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TV_KEYSTORE" ] && [ -n "$TV_STORE_PASSWORD" ] && [ -n "$TV_KEY_ALIAS" ] && [ -n "$TV_KEY_PASSWORD" ]; then
+            printf '%s' "$TV_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/tv-release.jks"
+            printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/tv-release.jks" "$TV_STORE_PASSWORD" "$TV_KEY_ALIAS" "$TV_KEY_PASSWORD" > keystore.properties
+          else
+            echo "No persistent signing configured; using temporary test signature."
+          fi
+
       - name: Build release APK
         run: |
           chmod +x gradlew
@@ -85,14 +101,15 @@ jobs:
           sha256sum FrameXTV-para-TV-pt-BR.apk > FrameXTV-para-TV-pt-BR.apk.sha256
 
       - name: Publish direct APK download
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.2.${GITHUB_RUN_NUMBER}-ptbr"
+          TAG="v1.3.${GITHUB_RUN_NUMBER}-ptbr"
           gh release create "$TAG" \
             "FrameXTV-para-TV-pt-BR.apk" \
             "FrameXTV-para-TV-pt-BR.apk.sha256" \
             --title "FrameXTV para TV — Português do Brasil ($TAG)" \
-            --notes "APK de teste para Android TV/Google TV. Maior qualidade e áudio PT-BR priorizados quando o player permite. Se não houver áudio PT, tenta legenda PT; painel de resolução/áudio/legenda exibido nos primeiros 10 segundos, com dados detectáveis. A disponibilidade e a seleção dependem do player externo. Sem permissão de Acessibilidade. Assinatura de teste variável; talvez seja necessário desinstalar a versão anterior. Não desative o Play Protect."
+            --notes "APK de teste para Android TV/Google TV. Qualidade automática, navegação D-pad, ocultação de anúncios flutuantes, configurações, histórico e favoritos locais, retomada e recuperação quando suportadas. Abra configurações com MENU ou mantendo VOLTAR pressionado. Recursos dependem do player externo. Assinatura de teste variável sem chave configurada. Não desative o Play Protect."

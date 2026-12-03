@@ -6,6 +6,7 @@
   window.__tvInit = true;
 
   var TOP = window === window.top;
+  var cfg = window.__tvConfig || {};
   // A native bridge is only available through TVNative on the exact trusted HTTPS origin.
   var ARROWS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Up: 'up', Down: 'down', Left: 'left', Right: 'right' };
   var CODES = { 38: 'up', 40: 'down', 37: 'left', 39: 'right' };
@@ -72,9 +73,68 @@
   function area(r) { return r.width * r.height; }
   function screenArea() { return innerWidth * innerHeight; }
 
+  // ---------------------------------------------------------------- floating ads (catalog only)
+  var AD_CARD = '[data-tv-ad="1"]';
+  function isAdCard(el) { return !!(el && el.closest && el.closest(AD_CARD)); }
+  if (TOP) {
+    var adTimer = null;
+    function hideFloatingAds() {
+      if (cfg.ads === false || !document.body || document.hidden || location.pathname.indexOf('/watch') === 0) return;
+      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      var node, checked = 0;
+      while ((node = walker.nextNode()) && checked++ < 16000) {
+        if (!/^(ad|advertisement|sponsored|anúncio|patrocinado)$/i.test(node.nodeValue.trim())) continue;
+        for (var p = node.parentElement, depth = 0; p && p !== document.body && depth < 7; p = p.parentElement, depth++) {
+          if (isAdCard(p)) break;
+          if (p.closest('[data-testid="media-card"],[data-testid="player-iframe"]') ||
+              p.querySelector('video,[data-testid="media-card"],[data-testid="discovery-rail"]')) break;
+          var r = p.getBoundingClientRect();
+          if (r.width < 100 || r.height < 48 || r.width > innerWidth * 0.85 || r.height > innerHeight * 0.65) continue;
+          var controls = p.querySelectorAll('button,a,[role="button"],[aria-label],[title]');
+          var close = false, open = false;
+          for (var i = 0; i < controls.length; i++) {
+            var c = controls[i];
+            var label = ((c.getAttribute('aria-label') || '') + ' ' + (c.getAttribute('title') || '') + ' ' + (c.textContent || '')).trim();
+            if (/close|dismiss|fechar|^[×✕✖x]$/i.test(label)) close = true;
+            if (/\b(open|abrir|shop now|comprar|saiba mais)\b/i.test(label)) open = true;
+          }
+          var adText = p.innerText || '';
+          if (!close && /(?:^|\n)\s*[×✕✖x]\s*(?:\n|$)/i.test(adText)) close = true;
+          if (!open && /(?:^|\n)\s*(open|abrir)\s*[→➜]?\s*(?:\n|$)/i.test(adText)) open = true;
+          if (!close || !open) continue;
+          var floating = false;
+          for (var a = p; a && a !== document.body; a = a.parentElement) {
+            if (/^(fixed|absolute)$/.test(getComputedStyle(a).position)) { floating = true; break; }
+          }
+          if (!floating) continue;
+          var hadFocus = p.contains(document.activeElement);
+          p.setAttribute('data-tv-ad', '1');
+          p.setAttribute('aria-hidden', 'true');
+          p.setAttribute('inert', '');
+          if (hadFocus) { document.activeElement.blur(); focusInitial(document); }
+          break;
+        }
+      }
+    }
+    function scheduleAds() {
+      if (adTimer !== null) return;
+      adTimer = setTimeout(function () { adTimer = null; hideFloatingAds(); }, 220);
+    }
+    function startAds() {
+      scheduleAds();
+      new MutationObserver(scheduleAds).observe(document.body, { subtree: true, childList: true, characterData: true });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startAds, { once: true });
+    else startAds();
+  }
+
   // ---------------------------------------------------------------- styles
 
   var STYLE =
+    '[data-tv-ad="1"]{display:none!important;pointer-events:none!important}' +
+    (cfg.subtitleSize === 'large' ? 'video::cue{font-size:125%}' : cfg.subtitleSize === 'small' ? 'video::cue{font-size:85%}' : '') +
+    (cfg.subtitleColor === 'yellow' ? 'video::cue{color:#ffeb3b}' : '') +
+    (cfg.subtitleBackground === 'solid' ? 'video::cue{background-color:#000}' : '') +
     '.tv-focus{outline:3px solid #fff!important;outline-offset:3px!important;box-shadow:0 0 0 7px rgba(229,9,20,.55)!important}' +
     'iframe.tv-focus,[data-tvf="player"].tv-focus{outline-offset:-4px!important;box-shadow:none!important}' +
     'html.tv-frame [data-tvf="player"].tv-focus{outline:none!important}' +
@@ -82,10 +142,10 @@
     '[data-testid="pwa-install-banner"]{display:none!important}' +
     // Frosted-glass blur is very expensive to draw on a TV chip; plain translucent backgrounds look nearly the same.
     '*{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}' +
-    '[data-testid="media-card"].tv-focus{outline:none!important;box-shadow:none!important;transform:scale(1.05);z-index:5;transition:transform .15s}' +
+    '[data-testid="media-card"].tv-focus{outline:none!important;box-shadow:none!important;transform:none;z-index:5}' +
     // The ring is drawn inside the poster: cards use paint containment (below), which clips anything outside them.
     '[data-testid="media-card"].tv-focus>div:first-child::after{content:"";position:absolute;inset:0;z-index:30;pointer-events:none;' +
-    'border:3px solid #fff;border-radius:inherit;box-shadow:inset 0 0 0 5px rgba(229,9,20,.6)}' +
+    'border:4px solid #fff;border-radius:inherit;box-shadow:inset 0 0 0 5px rgba(229,9,20,.85)}' +
     '[data-testid="media-card"].tv-focus h4{color:#fff}' +
     // Room inside the horizontal rails so the enlarged card isn't clipped.
     '[data-testid="discovery-rail"] .no-scrollbar{padding:24px 22px!important;margin:-20px -18px!important}' +
@@ -119,9 +179,9 @@
   // Não se altera URLs de mídia e não se tenta contornar DRM ou controles do provedor.
   var playStates = new WeakMap();
   var playbackPreference = {
-    maximumQuality: true,
-    brazilianAudio: true,
-    portugueseSubtitlesFallback: true,
+    maximumQuality: cfg.quality === 'max',
+    brazilianAudio: cfg.audio !== 'original',
+    portugueseSubtitlesFallback: cfg.subtitles !== 'off',
     infoDurationMs: 10000
   };
 
@@ -203,7 +263,27 @@
   }
 
   function selectNativeQuality(v, state) {
-    if (!playbackPreference.maximumQuality || state.qualityChosen || state.qualityChecks >= 8) return;
+    if (state.qualityChosen || state.qualityChecks >= 8) return;
+    if (!playbackPreference.maximumQuality && cfg.quality !== '1080') {
+      try {
+        var adaptive = window.hls || window.hlsPlayer;
+        if (adaptive && adaptive.media === v && typeof adaptive.currentLevel === 'number') {
+          adaptive.currentLevel = -1; state.qualityChosen = true;
+        }
+      } catch (_) {}
+      // Prefer a clearly labeled automatic option when the player exposes a select.
+      var selects = document.querySelectorAll('select');
+      for (var i=0;i<selects.length;i++) {
+        var select=selects[i], name=(select.name+' '+select.id+' '+(select.getAttribute('aria-label')||'')).toLowerCase();
+        if (!/quality|qualidade|resolution|resolu[cç][aã]o/.test(name)) continue;
+        var auto=Array.from(select.options).find(function(o){return !o.disabled && /^(auto|automatic|autom[aá]tica|adaptativa)$/i.test(o.textContent.trim());});
+        if (auto) {
+          if(select.value!==auto.value){select.value=auto.value;select.dispatchEvent(new Event('change',{bubbles:true}));}
+          state.qualityChosen=true;
+        }
+      }
+      return;
+    }
     state.qualityChecks++;
     // Controle de qualidade exposto como <select>. Não clicar às cegas nos menus externos.
     var selectors = document.querySelectorAll('select');
@@ -214,7 +294,7 @@
       for (var j = 0; j < el.options.length; j++) {
         var opt = el.options[j];
         var score = qualityRank((opt.textContent || '') + ' ' + opt.value);
-        if (score > rank && !opt.disabled) { rank = score; best = opt; }
+        if (score > rank && (cfg.quality !== '1080' || score <= 1080) && !opt.disabled) { rank = score; best = opt; }
       }
       if (best) {
         state.qualityChosen = true;
@@ -233,7 +313,7 @@
         var bestIdx = -1, bestScore = -1;
         for (var k = 0; k < hls.levels.length; k++) {
           var level = hls.levels[k], score = (+level.height || 0) * 100000 + (+level.bitrate || 0) / 1000;
-          if (score > bestScore) { bestScore = score; bestIdx = k; }
+          if (score > bestScore && (cfg.quality !== '1080' || (+level.height || 0) <= 1080)) { bestScore = score; bestIdx = k; }
         }
         if (bestIdx >= 0) {
           hls.currentLevel = bestIdx;
@@ -313,9 +393,101 @@
     updatePlayback(v);
   }
 
+  // Resume only on an identifiable watch page or uniquely addressed embed.
+  // Local storage stays on the player's origin; no media URLs are sent to a server.
+  function resumeKey(v) {
+    if (cfg.resume === false || !isFinite(v.duration) || v.duration < 90) return null;
+    if (TOP && !/^\/watch(?:\/|$)/.test(location.pathname)) return null;
+    if (!TOP && location.pathname.split('/').filter(Boolean).length < 2 && !location.search) return null;
+    return 'tv-resume-v1:' + location.pathname + location.search + ':' + Math.round(v.duration);
+  }
+  function readProgress(v) {
+    var key = resumeKey(v);
+    if (!key || v.__tvResumeKey === key) return;
+    v.__tvResumeKey = key;
+    try {
+      var saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (saved && Date.now() - saved.at < 90 * 86400000 &&
+          saved.t > 15 && saved.t < v.duration - 20 && v.currentTime < 8) v.currentTime = saved.t;
+    } catch (_) {}
+  }
+  function saveProgress(v, clear) {
+    var key = resumeKey(v);
+    if (!key) return;
+    try {
+      if (clear || v.currentTime >= v.duration - 15) localStorage.removeItem(key);
+      else if (v.currentTime > 10) localStorage.setItem(key, JSON.stringify({t:v.currentTime,at:Date.now()}));
+      var entries = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf('tv-resume-v1:') === 0) {
+          try { entries.push({k:k,at:JSON.parse(localStorage.getItem(k)).at || 0}); } catch (_) {}
+        }
+      }
+      entries.sort(function(a,b){return b.at-a.at;}).slice(100).forEach(function(x){localStorage.removeItem(x.k);});
+    } catch (_) {}
+  }
+  function recovery(v) {
+    if (cfg.recover === false || v.paused || v.ended) return;
+    clearTimeout(v.__tvRecoveryTimer);
+    v.__tvRecoveryTimer = setTimeout(function () {
+      if (v.paused || v.ended || v.readyState >= 3 || !v.isConnected) return;
+      var now = Date.now();
+      if (now - (v.__tvRecoveryAt || 0) < 45000) return;
+      v.__tvRecoveryAt = now;
+      try {
+        var hls = window.hls || window.hlsPlayer;
+        if (hls && hls.media === v && typeof hls.startLoad === 'function') {
+          hls.startLoad(-1);
+        } else if (v.error && v.error.code === 2 && isFinite(v.duration)) {
+          var t = v.currentTime;
+          v.addEventListener('loadedmetadata',function(){try{v.currentTime=t;var p=v.play();if(p)p.catch(function(){});}catch(_){}},{once:true});
+          v.load();
+        } else {
+          var p = v.play(); if (p && p.catch) p.catch(function(){});
+        }
+      } catch (_) {}
+    }, 12000);
+  }
+  function nextEpisode() {
+    if (!cfg.next || !TOP || !/^\/watch(?:\/|$)/.test(location.pathname)) return;
+    // Only an explicit, visible next-episode control; never guess an episode URL.
+    var buttons = document.querySelectorAll('button,a[href],[role="button"]');
+    for (var i=0;i<buttons.length;i++) {
+      var b=buttons[i], label=(b.getAttribute('aria-label') || b.textContent || '').trim();
+      if (/^(next episode|próximo episódio)$/i.test(label) && !b.disabled && b.getBoundingClientRect().width > 0) { b.click(); return; }
+    }
+  }
+  function maybeNext(v) {
+    if (!cfg.next || v.duration < 90 || !v.ended) return;
+    if (TOP) nextEpisode();
+    else if (window.parent === window.top) {
+      try { window.parent.postMessage({tvEpisodeEnded: true}, '*'); } catch (_) {}
+    }
+  }
+  function positionCaptions(v) {
+    if (!cfg.subtitlePosition || cfg.subtitlePosition === 'default') return;
+    trackList(v.textTracks).forEach(function(t){
+      if (t.kind !== 'subtitles' && t.kind !== 'captions') return;
+      trackList(t.activeCues).forEach(function(cue){
+        try { if ('snapToLines' in cue) { cue.snapToLines=false; cue.line=cfg.subtitlePosition==='upper' ? 12 : 88; } } catch (_) {}
+      });
+    });
+  }
   function attachVideo(v) {
     if (v.__tvPlaybackAttached) return;
     v.__tvPlaybackAttached = true;
+    v.addEventListener('loadedmetadata', function(){readProgress(v);});
+    v.addEventListener('playing', function(){readProgress(v);clearTimeout(v.__tvRecoveryTimer);});
+    v.addEventListener('waiting', function(){recovery(v);});
+    v.addEventListener('stalled', function(){recovery(v);});
+    v.addEventListener('error', function(){recovery(v);});
+    v.addEventListener('pause', function(){clearTimeout(v.__tvRecoveryTimer);saveProgress(v,false);});
+    v.addEventListener('timeupdate',function(){
+      positionCaptions(v);
+      if(Date.now()-(v.__tvSavedAt||0)>15000){v.__tvSavedAt=Date.now();saveProgress(v,false);}
+    });
+    v.addEventListener('ended',function(){clearTimeout(v.__tvRecoveryTimer);saveProgress(v,true);maybeNext(v);});
     v.addEventListener('playing', function() { startPlayback(v); });
     v.addEventListener('loadedmetadata', function() {
       if (!v.paused && !v.ended) startPlayback(v);
@@ -342,7 +514,7 @@
   document.addEventListener('playing', function(ev) {
     if (ev.target && ev.target.tagName === 'VIDEO') startPlayback(ev.target);
   }, true);
-  setInterval(scanPlayback, 1000);
+  setInterval(function(){ if (!document.hidden) scanPlayback(); }, cfg.performance === false ? 1000 : 2000);
   if (document.readyState !== 'loading') scanPlayback();
   else document.addEventListener('DOMContentLoaded', scanPlayback, {once: true});
 
@@ -465,7 +637,7 @@
   // ---------------------------------------------------------------- what can take focus
 
   var SEL = 'a[href],button,input,select,textarea,summary,iframe,[tabindex],[role="button"],[role="tab"],[role="link"],' +
-    '[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],[role="radio"],[data-tvf]';
+    '[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],[role="radio"],[data-tvf],[data-testid="media-card"]';
   // Things that trap focus while open. role=menu covers the player's ⚙ and subtitle pop-up lists.
   var MODAL = '[role="dialog"],[aria-modal="true"],[role="menu"],[data-testid="welcome-modal"],[data-testid="episode-drawer"],[data-testid="shortcuts-modal"]';
 
@@ -533,7 +705,9 @@
       var el = list[i], tag = el.tagName;
       // Cheapest checks first, and nothing that measures layout until we know we need it:
       // measuring an element inside a skipped (content-visibility) row would force that row's layout.
-      if (el.disabled || el.type === 'hidden') continue;
+      if (el.disabled || el.type === 'hidden' || isAdCard(el)) continue;
+      var poster = el.closest('[data-testid="media-card"]');
+      if (TOP && poster && poster !== el) continue;
       if (el.getAttribute('tabindex') === '-1' && !el.hasAttribute('data-tvf') && tag !== 'IFRAME') continue;
       if (tag === 'BUTTON' && /^Scroll /.test(el.getAttribute('aria-label') || '')) continue; // rail arrows; focus scrolls rails itself
       var parent = el.parentElement && el.parentElement.closest('a[href],button,[role="button"]');
@@ -581,14 +755,14 @@
   function present(el, scope) {
     if (!el || el === document.body || el === document.documentElement || !el.isConnected) return false;
     if (scope !== document && !scope.contains(el)) return false;
-    return !el.checkVisibility || el.checkVisibility();
+    return !isAdCard(el) && (!el.checkVisibility || el.checkVisibility());
   }
 
   function valid(el, scope) {
     if (!el || el === document.body || el === document.documentElement || !el.isConnected) return false;
     if (scope !== document && !scope.contains(el)) return false;
     var r = el.getBoundingClientRect();
-    return r.width > 1 && r.height > 1;
+    return !isAdCard(el) && r.width > 1 && r.height > 1;
   }
 
   // ---------------------------------------------------------------- moving focus
@@ -613,6 +787,19 @@
     var scope = modalScope(), cur = from || document.activeElement;
     if (!valid(cur, scope)) return focusInitial(scope);
     var horiz = dir === 'left' || dir === 'right', list = candidates(scope, true);
+    // Horizontal movement follows the order of posters in the same rail.
+    if (TOP && horiz && scope === document && cur.matches('[data-testid="media-card"]')) {
+      var rail = cur.closest('[data-testid="discovery-rail"]');
+      if (rail) {
+        var posters = list.filter(function (c) {
+          return c.el.matches('[data-testid="media-card"]') && c.el.closest('[data-testid="discovery-rail"]') === rail;
+        });
+        var index = posters.findIndex(function (c) { return c.el === cur; });
+        var target = posters[index + (dir === 'right' ? 1 : -1)];
+        if (index !== -1 && target) { focusEl(target.el, true); return true; }
+        if (index !== -1) return false;
+      }
+    }
     if (!horiz && isSurface(cur)) {
       var inner = edgeCandidate(cur, dir, list);
       if (inner) { focusEl(inner, repeat); return true; }
@@ -689,7 +876,7 @@
     if (isText(el) && !el.hasAttribute('inputmode')) { el.setAttribute('inputmode', 'none'); el.setAttribute('data-tvim', '1'); }
     mark(el); // style first, so focus() does a single style/layout pass
     try { el.focus({ preventScroll: true }); } catch (x) { el.focus(); }
-    if (!(TOP && fs)) scrollToEl(el, instant);
+    if (!(TOP && fs)) scrollToEl(el, instant || (TOP && !!el.closest('[data-testid="discovery-rail"]')));
     if (TOP) remember(el);
   }
 
@@ -829,7 +1016,13 @@
         if (!focusInitial() && !TOP) clickCenter();
         return;
       }
-      if (!e || !activatesOnEnter(cur)) cur.click();
+      if (!e || !activatesOnEnter(cur)) {
+        var target = cur;
+        if (TOP && cur.matches('[data-testid="media-card"]') && !activatesOnEnter(cur)) {
+          target = cur.querySelector('a[href]') || cur;
+        }
+        target.click();
+      }
       return;
     }
 
@@ -873,19 +1066,23 @@
         else window.parent.postMessage({tvPlaybackStatus: info}, '*');
       }
     }
-    if (d.tvMedia && !TOP && ev.source === window.parent) { media(d.tvMedia); relay(d); }
-    if (d.tvKey && !TOP && ev.source === window.parent) handleKey(d.tvKey, d.rep, null);
+    if (['play','pause','playpause','ff','rew'].indexOf(d.tvMedia) !== -1 && !TOP && ev.source === window.parent) { media(d.tvMedia); relay(d); }
+    if (['up','down','left','right','ok'].indexOf(d.tvKey) !== -1 && !TOP && ev.source === window.parent) handleKey(d.tvKey, d.rep === true, null);
     if (TOP && 'tvMenu' in d) menuFrame = d.tvMenu ? ev.source : (menuFrame === ev.source ? null : menuFrame);
-    if (d.tvBack && !TOP) {
+    if (d.tvBack === 1 && !TOP && ev.source === window.parent) {
       var m = modalScope();
       if (m !== document) closeModal(m);
     }
-    if (d.tvNav) {
+    if (['up','down','left','right'].indexOf(d.tvNav) !== -1) {
       var from = childFrame(ev.source);
       if (!from) return;
       if (TOP && fs) return;
       if (TOP) userMoved = true;
       if (!move(d.tvNav, false, from)) bubble(d.tvNav);
+    }
+    if (TOP && d.tvEpisodeEnded === true && cfg.next) {
+      var player = document.querySelector('iframe[data-testid="player-iframe"]');
+      if (player && player.contentWindow === ev.source && /^https:\/\//.test(ev.origin)) nextEpisode();
     }
     if (TOP && typeof d.tvPlaying === 'boolean' && childFrame(ev.source)) {
       call('playing', d.tvPlaying);
@@ -950,6 +1147,7 @@
     }
     if (location.href !== lastHref) {
       lastHref = location.href;
+      try { if (window.TVNative) window.TVNative.postMessage('page:' + location.href); } catch (_) {}
       routeAt = Date.now();
       userMoved = false;
       restore = memory[pageKey()] || null;
@@ -985,7 +1183,13 @@
   new MutationObserver(function () { domChanged = true; }).observe(document, { childList: true, subtree: true });
   var lastFollow = -1e9;
   var menuOpen = false;
-  setInterval(function () { tick(); }, 500);
+  if (TOP) {
+    document.addEventListener('visibilitychange',function(){
+      if (!document.hidden) { scheduleAds(); tick(); }
+      else document.querySelectorAll('video').forEach(function(v){saveProgress(v,false);});
+    });
+  }
+  setInterval(function () { if (!document.hidden) tick(); }, cfg.performance === false ? 500 : 800);
 
   document.addEventListener('focusin', function (e) { if (e.target !== document.body) mark(e.target); });
 

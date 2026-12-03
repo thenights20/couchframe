@@ -2,6 +2,7 @@ package com.couchframe.tv
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -25,6 +26,7 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -35,6 +37,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.TextView
 import org.json.JSONObject
+import org.json.JSONArray
 import android.widget.Toast
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -77,6 +80,128 @@ class MainActivity : Activity() {
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var lastBackAt = 0L
+    private var backLong = false
+    private var lastRendererCrash = -60000L
+    private var lastSafePage = HOME
+    private val prefs by lazy { getSharedPreferences("tv_settings", MODE_PRIVATE) }
+    private val settingRows = listOf(
+        Triple("quality", "Qualidade", listOf("auto" to "Automática", "max" to "Máxima", "1080" to "Até 1080p")),
+        Triple("audio", "Áudio", listOf("pt" to "Português (Brasil)", "original" to "Padrão do player")),
+        Triple("subtitles", "Legendas", listOf("auto" to "Português quando necessário", "off" to "Padrão do player")),
+        Triple("subtitleSize", "Tamanho da legenda", listOf("normal" to "Normal", "large" to "Grande", "small" to "Pequena")),
+        Triple("subtitleColor", "Cor da legenda", listOf("default" to "Padrão", "yellow" to "Amarela")),
+        Triple("subtitleBackground", "Fundo da legenda", listOf("default" to "Padrão", "solid" to "Preto")),
+        Triple("subtitlePosition", "Posição da legenda", listOf("default" to "Padrão", "lower" to "Inferior", "upper" to "Superior"))
+    )
+    private val toggleRows = listOf(
+        "resume" to "Retomar reprodução", "recover" to "Recuperar conexão",
+        "next" to "Próximo episódio", "performance" to "Modo desempenho", "ads" to "Ocultar anúncios"
+    )
+    private fun defaultToggle(key: String) = key != "next"
+    private fun config(): JSONObject = JSONObject().apply {
+        settingRows.forEach { (key, _, choices) -> put(key, prefs.getString(key, choices.first().first)) }
+        toggleRows.forEach { (key, _) -> put(key, prefs.getBoolean(key, defaultToggle(key))) }
+    }
+    private fun safeCatalogUrl(value: String?): String? {
+        val uri = value?.let { Uri.parse(it) } ?: return null
+        if (uri.scheme != "https" || !isOwnHost(uri.host) || uri.userInfo != null ||
+            (uri.port != -1 && uri.port != 443)) return null
+        if (uri.path.orEmpty().length > 500) return null
+        val builder = uri.buildUpon().fragment(null).clearQuery()
+        // Keep only ordinary episode identifiers; never persist tokens or arbitrary query values.
+        listOf("id", "season", "episode", "s", "e", "tmdb", "imdb").forEach { key ->
+            uri.getQueryParameter(key)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,50}")) }?.let {
+                builder.appendQueryParameter(key, it)
+            }
+        }
+        return builder.build().toString()
+    }
+    private fun entries(key: String): List<String> {
+        return try {
+            val arr = JSONArray(prefs.getString(key, "[]"))
+            (0 until arr.length()).mapNotNull { safeCatalogUrl(arr.optString(it)) }.distinct()
+        } catch (_: Exception) { emptyList() }
+    }
+    private fun storeEntries(key: String, urls: List<String>) {
+        prefs.edit().putString(key, JSONArray(urls.take(50)).toString()).apply()
+    }
+    private fun rememberPage(url: String?) {
+        val safe = safeCatalogUrl(url) ?: return
+        lastSafePage = safe
+        if (Uri.parse(safe).path.orEmpty().startsWith("/watch/")) {
+            storeEntries("history", listOf(safe) + entries("history").filter { it != safe })
+        }
+    }
+    private fun showEntries(key: String, title: String) {
+        val urls = entries(key)
+        if (urls.isEmpty()) { Toast.makeText(this, "Nenhum item salvo.", Toast.LENGTH_SHORT).show(); return }
+        val labels = urls.map { Uri.decode(Uri.parse(it).lastPathSegment ?: it).take(100) }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(title).setItems(labels) { _, index -> web.loadUrl(urls[index]) }
+            .setNeutralButton("Limpar lista") { _, _ -> storeEntries(key, emptyList()) }
+            .setNegativeButton("Voltar") { _, _ -> showSettings() }.show()
+    }
+    private fun reloadSettings() {
+        // Recreate the WebView so the document-start configuration applies to every player frame.
+        val current = web.url
+        val safe = if (safeCatalogUrl(current) != null) current ?: HOME else HOME
+        if (customView != null) hideCustomView()
+        root.removeView(web)
+        web.destroy()
+        web = WebView(this)
+        root.addView(web, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        setupWebView()
+        web.loadUrl(safe, mapOf("Accept-Language" to "pt-BR,pt;q=0.9"))
+        web.requestFocus()
+    }
+    private fun showSettings() {
+        if (isFinishing) return
+        val labels = settingRows.map { (key, title, choices) ->
+            title + ": " + (choices.find { it.first == prefs.getString(key, choices.first().first) } ?: choices.first()).second
+        } + toggleRows.map { (key, title) ->
+            title + ": " + if (prefs.getBoolean(key, defaultToggle(key))) "Ativado" else "Desativado"
+        } + listOf("Histórico", "Favoritos", "Adicionar/remover página dos favoritos", "Informações do dispositivo")
+        AlertDialog.Builder(this).setTitle("FrameXTV 1.3 • Configurações")
+            .setItems(labels.toTypedArray()) { _, index ->
+                when {
+                    index < settingRows.size -> {
+                        val (key, title, choices) = settingRows[index]
+                        val selected = choices.indexOfFirst { it.first == prefs.getString(key, choices.first().first) }
+                        AlertDialog.Builder(this).setTitle(title)
+                            .setSingleChoiceItems(choices.map { it.second }.toTypedArray(), selected) { dialog, choice ->
+                                prefs.edit().putString(key, choices[choice].first).apply()
+                                dialog.dismiss(); reloadSettings()
+                            }.setNegativeButton("Voltar") { _, _ -> showSettings() }.show()
+                    }
+                    index < settingRows.size + toggleRows.size -> {
+                        val key = toggleRows[index - settingRows.size].first
+                        prefs.edit().putBoolean(key, !prefs.getBoolean(key, defaultToggle(key))).apply()
+                        reloadSettings()
+                    }
+                    else -> when (index - settingRows.size - toggleRows.size) {
+                        0 -> showEntries("history", "Histórico")
+                        1 -> showEntries("favorites", "Favoritos")
+                        2 -> {
+                            val safe = safeCatalogUrl(web.url)
+                            if (safe != null && safe != HOME) {
+                                val old = entries("favorites")
+                                val exists = safe in old
+                                storeEntries("favorites", if (exists) old.filter { it != safe } else listOf(safe) + old)
+                                Toast.makeText(this, if (exists) "Removido dos favoritos" else "Adicionado aos favoritos", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        3 -> {
+                            @Suppress("DEPRECATION")
+                            val hdr = if (Build.VERSION.SDK_INT >= 24) windowManager.defaultDisplay.hdrCapabilities.supportedHdrTypes.isNotEmpty() else false
+                            AlertDialog.Builder(this).setTitle("Dispositivo")
+                                .setMessage("HDR anunciado pela tela: " + (if (hdr) "Sim" else "Não detectado") +
+                                    "\n4K, HDR e áudio 5.1 dependem do vídeo, WebView e dispositivo. Não são garantidos pelo APK.")
+                                .setPositiveButton("OK", null).show()
+                        }
+                        else -> Unit
+                    }
+                }
+            }.setNegativeButton("Fechar", null).show()
+    }
 
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -193,7 +318,11 @@ class MainActivity : Activity() {
                     if (payload != null && payload.startsWith("playback:") && payload.length <= 800) {
                         runOnUiThread { showPlaybackInfo(payload.removePrefix("playback:")) }
                     }
+                    if (payload != null && payload.startsWith("page:") && payload.length <= 1000) {
+                        runOnUiThread { rememberPage(payload.removePrefix("page:")) }
+                    }
                     when (payload) {
+                        "settings" -> runOnUiThread { showSettings() }
                         "keyboard" -> runOnUiThread {
                             web.requestFocus()
                             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(web, 0)
@@ -209,7 +338,7 @@ class MainActivity : Activity() {
             )
         }
 
-        tvScript = assets.open("tv.js").bufferedReader().use { it.readText() }
+        tvScript = "window.__tvConfig=" + config().toString() + ";\n" + assets.open("tv.js").bufferedReader().use { it.readText() }
         // Injecting into every frame lets the remote also control the video inside the embed iframes.
         injectAtStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         if (injectAtStart) WebViewCompat.addDocumentStartJavaScript(web, tvScript, setOf("*"))
@@ -224,8 +353,16 @@ class MainActivity : Activity() {
         // Signal the last actual remote OK to the trusted top document only.
         if (down && isRemoteOk(event)) js("window.__lastNativeOk=Date.now()")
 
+        if (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_SETTINGS) {
+            if (down && event.repeatCount == 0) showSettings()
+            return true
+        }
         if (code == KeyEvent.KEYCODE_BACK) {
-            if (down && event.repeatCount == 0) handleBack()
+            if (down && event.repeatCount == 0) backLong = false
+            else if (down && event.repeatCount > 0 && !backLong && event.eventTime - event.downTime >= 600L) {
+                backLong = true
+                showSettings()
+            } else if (event.action == KeyEvent.ACTION_UP && !backLong && !event.isCanceled) handleBack()
             return true
         }
         val media = when (code) {
@@ -310,6 +447,7 @@ class MainActivity : Activity() {
         js("window.__tv&&__tv.media('pause')")
         web.onPause()
         CookieManager.getInstance().flush()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onPause()
     }
 
@@ -351,6 +489,26 @@ class MainActivity : Activity() {
         override fun onPageFinished(view: WebView, url: String) {
             // Older WebView without document-start scripts: inject into the top page only.
             if (!injectAtStart) view.evaluateJavascript(tvScript, null)
+            rememberPage(url)
+        }
+
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (view !== web) return true
+            val now = SystemClock.uptimeMillis()
+            val destination = if (now - lastRendererCrash < 30000L) HOME else lastSafePage
+            lastRendererCrash = now
+            if (customView != null) hideCustomView()
+            playbackInfo.visibility = View.GONE
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            root.removeView(view)
+            view.destroy()
+            web = WebView(this@MainActivity)
+            root.addView(web, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            setupWebView()
+            web.loadUrl(destination)
+            web.requestFocus()
+            Toast.makeText(this@MainActivity, "Reprodução recuperada. Se necessário, selecione o vídeo novamente.", Toast.LENGTH_LONG).show()
+            return true
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
