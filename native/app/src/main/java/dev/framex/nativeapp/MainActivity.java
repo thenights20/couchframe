@@ -23,6 +23,7 @@ import androidx.media3.ui.PlayerView;
 @UnstableApi public final class MainActivity extends Activity {
  static final int BG=0xff0b1020,PANEL=0xff172035,WHITE=0xfff6f7fb,MUTED=0xff9eacc3,RED=0xffff3b58;
  final ExecutorService network=Executors.newFixedThreadPool(4);
+ final ExecutorService catalogSearch=Executors.newFixedThreadPool(2);
  final ExecutorService torrentWork=Executors.newSingleThreadExecutor();
  final Handler main=new Handler(Looper.getMainLooper());
  LinearLayout page,results; TextView status; EditText search; ExoPlayer player; PlayerView playerView;
@@ -54,12 +55,11 @@ import androidx.media3.ui.PlayerView;
   status=text("Catálogos",14,MUTED,false);add(page,status,-1,-2);ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);scroll.setClipToPadding(false);results=col();scroll.addView(results);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   render(current);go.requestFocus();
  }
- void load(String q){query=q;int token=++searchGeneration;current=new ArrayList<>();render(current);status.setText("Pesquisando 2 catálogos…");
-  network.execute(()->{List<Catalog.Item> web=Catalog.web(q);main.post(()->{if(token!=searchGeneration||destroyed||inPlayer)return;current.addAll(web);render(current);});});
-  network.execute(()->{List<Catalog.Item> data;String note="";try{data=Catalog.archive(q);}catch(Exception e){data=new ArrayList<>();note=" • Internet Archive indisponível";}List<Catalog.Item> found=data;String warning=note;main.post(()->{if(token!=searchGeneration||destroyed||inPlayer)return;current.addAll(found);render(current);status.setText(current.size()+" resultados • fontes autorizadas"+warning);});});
+ void load(String q){query=q;int token=++searchGeneration;current=new ArrayList<>();current.addAll(Catalog.web(q));current.addAll(Catalog.licensed(q));render(current);status.setText("Pesquisando 3 fontes • "+current.size()+" opções locais…");
+  catalogSearch.execute(()->{List<Catalog.Item> data;String note="";try{data=Catalog.archive(q);}catch(Exception e){data=new ArrayList<>();note=" • Internet Archive indisponível";}List<Catalog.Item> found=data;String warning=note;main.post(()->{if(token!=searchGeneration||destroyed||inPlayer)return;current.addAll(found);render(current);status.setText(current.isEmpty()?"Nenhum título encontrado"+warning:current.size()+" opções de fonte • 3 catálogos"+warning);});});
  }
  void render(List<Catalog.Item> items){
-  if(results==null)return;results.removeAllViews();String[] sources={"WebTorrent Free Torrents","Internet Archive"};
+  if(results==null)return;results.removeAllViews();String[] sources={"WebTorrent Free Torrents","µTorrent • amostras licenciadas","Internet Archive"};
   for(String source:sources){List<Catalog.Item> group=new ArrayList<>();for(Catalog.Item i:items)if(i.source.equals(source))group.add(i);if(group.isEmpty())continue;
    add(results,text(source,19,WHITE,true),-1,-2);HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);rail.setClipToPadding(false);LinearLayout cards=row();rail.addView(cards);
    for(Catalog.Item item:group){LinearLayout card=col();card.setPadding(dp(10),dp(10),dp(10),dp(10));card.setBackground(focusBg());card.setFocusable(true);card.setOnClickListener(v->details(item));
@@ -69,7 +69,7 @@ import androidx.media3.ui.PlayerView;
    }results.addView(rail);
   }
  }
- void about(){new AlertDialog.Builder(this).setTitle("FrameX Native • Beta").setMessage("Sem WebView, sem anúncios próprios. Catálogos: WebTorrent Free Torrents e Internet Archive. Confira a licença e a validade no seu país. O protocolo P2P compartilha fragmentos com outros pares e expõe seu IP. O desempenho depende da disponibilidade de fontes, do aparelho e do formato do vídeo.").setPositiveButton("Entendi",null).show();}
+ void about(){new AlertDialog.Builder(this).setTitle("FrameX Native • Beta").setMessage("Sem WebView, sem anúncios próprios. Fontes: WebTorrent Free Torrents, µTorrent (amostras licenciadas) e Internet Archive. Confira a licença e a validade no seu país. O protocolo P2P compartilha fragmentos com outros pares e expõe seu IP. O desempenho depende da disponibilidade de fontes, do aparelho e do formato do vídeo.").setPositiveButton("Entendi",null).show();}
  List<Catalog.Item> favorites(){
   List<Catalog.Item> list=new ArrayList<>();
   try{org.json.JSONArray a=new org.json.JSONArray(getPreferences(0).getString("favorites","[]"));
@@ -114,5 +114,5 @@ import androidx.media3.ui.PlayerView;
  void stopPlayer(){++generation;TorrentEngine e=engine;if(e!=null)e.closed=true;if(player!=null){player.release();player=null;}engine=null;if(e!=null)torrentWork.execute(e::close);inPlayer=false;home();}
  @Override public void onBackPressed(){if(inPlayer)stopPlayer();else super.onBackPressed();}
  @Override protected void onStop(){super.onStop();if(player!=null)player.pause();}
- @Override protected void onDestroy(){destroyed=true;generation++;TorrentEngine e=engine;if(e!=null)e.closed=true;if(player!=null)player.release();if(e!=null)torrentWork.execute(e::close);network.shutdownNow();torrentWork.shutdown();main.removeCallbacksAndMessages(null);super.onDestroy();}
+ @Override protected void onDestroy(){destroyed=true;generation++;TorrentEngine e=engine;if(e!=null)e.closed=true;if(player!=null)player.release();if(e!=null)torrentWork.execute(e::close);network.shutdownNow();catalogSearch.shutdownNow();torrentWork.shutdown();main.removeCallbacksAndMessages(null);super.onDestroy();}
 }

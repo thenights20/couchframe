@@ -1,3 +1,6 @@
 # FrameX Native — Android TV beta
 Projeto separado, sem WebView. Pesquisa simultânea em catálogos de obras livres: Internet Archive (licença declarada) e lista oficial WebTorrent Free Torrents. Verifique os direitos aplicáveis ao país. Motor libtorrent4j, leitura progressiva de peças já verificadas e Media3; arquivos de vídeo MP4/MKV/WebM/M4V/TS de até 3 GB. Interface TV em PT-BR, seleção de arquivos, faixas incorporadas, posição salva localmente, favoritos dos resultados atuais e cache temporário. Não inclui catálogos não autorizados, nem desbloqueio DRM. P2P pode compartilhar IP e fragmentos; falta validar em hardware real. Qualidade da mídia depende do arquivo; não há conversão ou legendas inventadas. Fontes externas podem estar indisponíveis. APK beta com assinatura de teste. 
 Build: ./gradlew -p native :app:assembleRelease
+
+## Atualização 0.2
+Busca com normalização de acentos e termos em português para filmes livres. Terceira fonte: amostras licenciadas oficiais do µTorrent, alternativas para três títulos já existentes, não três novos filmes. Internet Archive aceita também a licença histórica de domínio público, filtra licenças por URL e exige formato torrent no resultado. Links binários alternativos e disponibilidade de pares ainda não verificados em TV.
