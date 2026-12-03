@@ -13,10 +13,19 @@ Acesse **[a versão mais recente](../../releases/latest)** e, em **Assets**, bai
 - Tradução pontual de menus e botões comuns do site, quando seus textos forem reconhecidos.
 - **O site `framextv.pro` é externo** e não controlamos todo o idioma dele. Alguns textos, filmes ou players podem continuar em inglês. Não há tradução automática completa.
 
-## Preferências automáticas de reprodução (versão 1.2)
+## Novidades da versão 1.3
+
+- MENU ou VOLTAR pressionado: abre configurações nativas. Alterar configurações recarrega a página.
+- Qualidade automática por padrão; opções máxima e até 1080p quando expostas pelo player.
+- Navegação por fileiras, rolagem imediata, contorno estável e ocultação de cartões publicitários reconhecíveis no catálogo.
+- Histórico e favoritos no dispositivo; retomada local e tentativas limitadas de recuperação. O armazenamento de iframes pode ser bloqueado pela WebView.
+- Preferências de legenda, próximo episódio (desativado por padrão) e indicador de capacidade HDR da tela. Nenhuma garantia de 4K/HDR/5.1 nem de suporte em players externos.
+- Assinatura persistente opcional com os secrets TV_KEYSTORE_BASE64, TV_STORE_PASSWORD, TV_KEY_ALIAS e TV_KEY_PASSWORD. Sem esses secrets o APK continua com assinatura de teste variável.
+
+## Preferências automáticas de reprodução
 
 - Mantém a abertura em tela cheia já existente, quando o player é reconhecido.
-- Prioriza a maior qualidade disponível **se o player expõe uma lista selecionável ou API HLS compatível**; não é possível forçar um servidor externo a transmitir 4K.
+- Usa qualidade automática por padrão, ou prioriza a maior qualidade se configurada **e o player expõe uma lista selecionável ou API HLS compatível**; não é possível forçar um servidor externo a transmitir 4K.
 - Se houver faixas de áudio reconhecíveis, tenta selecionar português (Brasil), seguido de português sem região especificada.
 - Quando o áudio português não está disponível ou não é identificável, tenta ativar legendas em português, se o player expõe essas faixas.
 - No início da reprodução, apresenta por **10 segundos** um painel sobre o vídeo com a **resolução decodificada detectada**, áudio atual, idioma original e legendas identificáveis; informações não expostas pelo player aparecem como "Não informado" ou "Não identificadas".
