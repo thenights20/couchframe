@@ -14,8 +14,8 @@ android {
         applicationId = "dev.couchframe.private.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 13000
-        versionName = "1.3.0-ptbr"
+        versionCode = 13001
+        versionName = "1.3.1-ptbr"
     }
 
     // Release signing key lives outside git: keystore.properties (storeFile, storePassword, keyAlias, keyPassword).
