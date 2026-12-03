@@ -107,7 +107,14 @@ class MainActivity : Activity() {
         if (uri.scheme != "https" || !isOwnHost(uri.host) || uri.userInfo != null ||
             (uri.port != -1 && uri.port != 443)) return null
         if (uri.path.orEmpty().length > 500) return null
-        return uri.buildUpon().fragment(null).clearQuery().build().toString()
+        val builder = uri.buildUpon().fragment(null).clearQuery()
+        // Keep only ordinary episode identifiers; never persist tokens or arbitrary query values.
+        listOf("id", "season", "episode", "s", "e", "tmdb", "imdb").forEach { key ->
+            uri.getQueryParameter(key)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,50}")) }?.let {
+                builder.appendQueryParameter(key, it)
+            }
+        }
+        return builder.build().toString()
     }
     private fun entries(key: String): List<String> {
         return try {
@@ -135,7 +142,8 @@ class MainActivity : Activity() {
     }
     private fun reloadSettings() {
         // Recreate the WebView so the document-start configuration applies to every player frame.
-        val safe = safeCatalogUrl(web.url) ?: HOME
+        val current = web.url
+        val safe = if (safeCatalogUrl(current) != null) current ?: HOME else HOME
         if (customView != null) hideCustomView()
         root.removeView(web)
         web.destroy()
@@ -189,6 +197,7 @@ class MainActivity : Activity() {
                                     "\n4K, HDR e áudio 5.1 dependem do vídeo, WebView e dispositivo. Não são garantidos pelo APK.")
                                 .setPositiveButton("OK", null).show()
                         }
+                        else -> Unit
                     }
                 }
             }.setNegativeButton("Fechar", null).show()
