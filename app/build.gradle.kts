@@ -14,8 +14,8 @@ android {
         applicationId = "dev.couchframe.private.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 13001
-        versionName = "1.3.1-ptbr"
+        versionCode = 20000
+        versionName = "2.0.0-beta1"
     }
 
     // Release signing key lives outside git: keystore.properties (storeFile, storePassword, keyAlias, keyPassword).
@@ -50,5 +50,13 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.media3:media3-exoplayer:1.6.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.6.1")
+    implementation("androidx.media3:media3-ui:1.6.1")
+    implementation("androidx.media3:media3-database:1.6.1")
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
+    implementation("io.coil-kt:coil:2.7.0")
+    testImplementation("junit:junit:4.13.2")
 }

@@ -1,6 +1,5 @@
 package com.couchframe.tv
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -9,549 +8,384 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.Message
-import android.os.SystemClock
+import android.text.InputType
 import android.view.Gravity
-import android.view.KeyCharacterMap
-import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
-import android.webkit.PermissionRequest
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
 import android.webkit.WebSettings
+import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
-import android.widget.TextView
-import org.json.JSONObject
+import android.widget.*
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import coil.load
 import org.json.JSONArray
-import android.widget.Toast
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
-import java.io.ByteArrayInputStream
-import java.util.Locale
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
 
-private const val HOME = "https://framextv.pro/"
-private const val BG = 0xFF09090B.toInt()
-
-/** The site and its own mirrors; main-frame navigation anywhere else (ad redirects) is blocked. */
-private val OWN_HOSTS = listOf("framextv.pro")
-
-/** Common pop-under / ad networks that embed players load. Matched as host suffixes. */
-private val AD_HOSTS = listOf(
-    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
-    "popads.net", "popcash.net", "propellerads.com", "propellerclick.com", "adsterra.com",
-    "exoclick.com", "exdynsrv.com", "juicyads.com", "trafficjunky.net", "onclickads.net",
-    "onclkds.com", "adcash.com", "hilltopads.net", "a-ads.com", "mgid.com", "revcontent.com",
-    "taboola.com", "outbrain.com", "clickadu.com", "highperformanceformat.com",
-    "profitablegatecpm.com", "effectivegatecpm.com", "realsrv.com", "tsyndicate.com",
-    "adnxs.com", "pubmatic.com", "rubiconproject.com", "zeydoo.com", "galaksion.com",
-)
-
-private val TRACKER_HOSTS = listOf(
-    "googletagmanager.com", "google-analytics.com", "cloudflareinsights.com",
-)
-
+@UnstableApi
 class MainActivity : Activity() {
-
+    private lateinit var catalog: Catalog
     private lateinit var root: FrameLayout
-    private lateinit var web: WebView
-    private lateinit var playbackInfo: TextView
-    private val uiHandler = Handler(Looper.getMainLooper())
-    private val hideInfo = Runnable { playbackInfo.visibility = View.GONE }
-    private var activePlaybackId: String? = null
-    private var playbackInfoStarted = 0L
-    private lateinit var tvScript: String
-    private var injectAtStart = false
-
-    private var customView: View? = null
-    private var customCallback: WebChromeClient.CustomViewCallback? = null
-    private var lastBackAt = 0L
-    private var backLong = false
-    private var lastRendererCrash = -60000L
-    private var lastSafePage = HOME
-    private val prefs by lazy { getSharedPreferences("tv_settings", MODE_PRIVATE) }
-    private val settingRows = listOf(
-        Triple("quality", "Qualidade", listOf("auto" to "Automática", "max" to "Máxima", "1080" to "Até 1080p")),
-        Triple("audio", "Áudio", listOf("pt" to "Português (Brasil)", "original" to "Padrão do player")),
-        Triple("subtitles", "Legendas", listOf("auto" to "Português quando necessário", "off" to "Padrão do player")),
-        Triple("subtitleSize", "Tamanho da legenda", listOf("normal" to "Normal", "large" to "Grande", "small" to "Pequena")),
-        Triple("subtitleColor", "Cor da legenda", listOf("default" to "Padrão", "yellow" to "Amarela")),
-        Triple("subtitleBackground", "Fundo da legenda", listOf("default" to "Padrão", "solid" to "Preto")),
-        Triple("subtitlePosition", "Posição da legenda", listOf("default" to "Padrão", "lower" to "Inferior", "upper" to "Superior"))
-    )
-    private val toggleRows = listOf(
-        "resume" to "Retomar reprodução", "recover" to "Recuperar conexão",
-        "next" to "Próximo episódio", "performance" to "Modo desempenho", "ads" to "Ocultar anúncios"
-    )
-    private fun defaultToggle(key: String) = key != "next"
-    private fun config(): JSONObject = JSONObject().apply {
-        settingRows.forEach { (key, _, choices) -> put(key, prefs.getString(key, choices.first().first)) }
-        toggleRows.forEach { (key, _) -> put(key, prefs.getBoolean(key, defaultToggle(key))) }
-    }
-    private fun safeCatalogUrl(value: String?): String? {
-        val uri = value?.let { Uri.parse(it) } ?: return null
-        if (uri.scheme != "https" || !isOwnHost(uri.host) || uri.userInfo != null ||
-            (uri.port != -1 && uri.port != 443)) return null
-        if (uri.path.orEmpty().length > 500) return null
-        val builder = uri.buildUpon().fragment(null).clearQuery()
-        // Keep only ordinary episode identifiers; never persist tokens or arbitrary query values.
-        listOf("id", "season", "episode", "s", "e", "tmdb", "imdb").forEach { key ->
-            uri.getQueryParameter(key)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,50}")) }?.let {
-                builder.appendQueryParameter(key, it)
-            }
-        }
-        return builder.build().toString()
-    }
-    private fun entries(key: String): List<String> {
-        return try {
-            val arr = JSONArray(prefs.getString(key, "[]"))
-            (0 until arr.length()).mapNotNull { safeCatalogUrl(arr.optString(it)) }.distinct()
-        } catch (_: Exception) { emptyList() }
-    }
-    private fun storeEntries(key: String, urls: List<String>) {
-        prefs.edit().putString(key, JSONArray(urls.take(50)).toString()).apply()
-    }
-    private fun rememberPage(url: String?) {
-        val safe = safeCatalogUrl(url) ?: return
-        lastSafePage = safe
-        if (Uri.parse(safe).path.orEmpty().startsWith("/watch/")) {
-            storeEntries("history", listOf(safe) + entries("history").filter { it != safe })
+    private var player: ExoPlayer? = null
+    private var active: JSONObject? = null
+    private var cache: SimpleCache? = null
+    private var browser: WebView? = null
+    private var pairing: PhoneInbox? = null
+    private val worker = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
+    private var filter = "Todos"
+    private val bg = Color.rgb(9,9,11)
+    private val panel = Color.rgb(36,36,43)
+    private val accent = Color.rgb(224,59,75)
+    private val tick = object : Runnable {
+        override fun run() {
+            persistPlayback()
+            if (player != null) ui.postDelayed(this, 5000)
         }
     }
-    private fun showEntries(key: String, title: String) {
-        val urls = entries(key)
-        if (urls.isEmpty()) { Toast.makeText(this, "Nenhum item salvo.", Toast.LENGTH_SHORT).show(); return }
-        val labels = urls.map { Uri.decode(Uri.parse(it).lastPathSegment ?: it).take(100) }.toTypedArray()
-        AlertDialog.Builder(this).setTitle(title).setItems(labels) { _, index -> web.loadUrl(urls[index]) }
-            .setNeutralButton("Limpar lista") { _, _ -> storeEntries(key, emptyList()) }
-            .setNegativeButton("Voltar") { _, _ -> showSettings() }.show()
-    }
-    private fun reloadSettings() {
-        // Recreate the WebView so the document-start configuration applies to every player frame.
-        val current = web.url
-        val safe = if (safeCatalogUrl(current) != null) current ?: HOME else HOME
-        if (customView != null) hideCustomView()
-        root.removeView(web)
-        web.destroy()
-        web = WebView(this)
-        root.addView(web, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        setupWebView()
-        web.loadUrl(safe, mapOf("Accept-Language" to "pt-BR,pt;q=0.9"))
-        web.requestFocus()
-    }
-    private fun showSettings() {
-        if (isFinishing) return
-        val labels = settingRows.map { (key, title, choices) ->
-            title + ": " + (choices.find { it.first == prefs.getString(key, choices.first().first) } ?: choices.first()).second
-        } + toggleRows.map { (key, title) ->
-            title + ": " + if (prefs.getBoolean(key, defaultToggle(key))) "Ativado" else "Desativado"
-        } + listOf("Histórico", "Favoritos", "Adicionar/remover página dos favoritos", "Informações do dispositivo")
-        AlertDialog.Builder(this).setTitle("FrameXTV 1.3 • Configurações")
-            .setItems(labels.toTypedArray()) { _, index ->
-                when {
-                    index < settingRows.size -> {
-                        val (key, title, choices) = settingRows[index]
-                        val selected = choices.indexOfFirst { it.first == prefs.getString(key, choices.first().first) }
-                        AlertDialog.Builder(this).setTitle(title)
-                            .setSingleChoiceItems(choices.map { it.second }.toTypedArray(), selected) { dialog, choice ->
-                                prefs.edit().putString(key, choices[choice].first).apply()
-                                dialog.dismiss(); reloadSettings()
-                            }.setNegativeButton("Voltar") { _, _ -> showSettings() }.show()
-                    }
-                    index < settingRows.size + toggleRows.size -> {
-                        val key = toggleRows[index - settingRows.size].first
-                        prefs.edit().putBoolean(key, !prefs.getBoolean(key, defaultToggle(key))).apply()
-                        reloadSettings()
-                    }
-                    else -> when (index - settingRows.size - toggleRows.size) {
-                        0 -> showEntries("history", "Histórico")
-                        1 -> showEntries("favorites", "Favoritos")
-                        2 -> {
-                            val safe = safeCatalogUrl(web.url)
-                            if (safe != null && safe != HOME) {
-                                val old = entries("favorites")
-                                val exists = safe in old
-                                storeEntries("favorites", if (exists) old.filter { it != safe } else listOf(safe) + old)
-                                Toast.makeText(this, if (exists) "Removido dos favoritos" else "Adicionado aos favoritos", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        3 -> {
-                            @Suppress("DEPRECATION")
-                            val hdr = if (Build.VERSION.SDK_INT >= 24) windowManager.defaultDisplay.hdrCapabilities.supportedHdrTypes.isNotEmpty() else false
-                            AlertDialog.Builder(this).setTitle("Dispositivo")
-                                .setMessage("HDR anunciado pela tela: " + (if (hdr) "Sim" else "Não detectado") +
-                                    "\n4K, HDR e áudio 5.1 dependem do vídeo, WebView e dispositivo. Não são garantidos pelo APK.")
-                                .setPositiveButton("OK", null).show()
-                        }
-                        else -> Unit
-                    }
-                }
-            }.setNegativeButton("Fechar", null).show()
-    }
-
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        // Define o idioma preferencial para solicitações da WebView neste processo.
-        Locale.setDefault(Locale.forLanguageTag("pt-BR"))
-        root = FrameLayout(this).apply { setBackgroundColor(BG) }
-        web = WebView(this)
-        root.addView(web, MATCH_PARENT, MATCH_PARENT)
-        playbackInfo = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(20), dp(14), dp(20), dp(14))
-            background = GradientDrawable().apply {
-                setColor(0xE0151820.toInt())
-                cornerRadius = dp(14).toFloat()
-            }
-            visibility = View.GONE
-            isFocusable = false
-            isClickable = false
-        }
-        root.addView(playbackInfo, FrameLayout.LayoutParams(
-            MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP
-        ).apply { setMargins(dp(40), dp(24), dp(40), 0) })
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        catalog = Catalog(this)
+        root = FrameLayout(this).apply { setBackgroundColor(bg) }
         setContentView(root)
-        hideSystemBars()
-        setupWebView()
-        web.loadUrl(startUrl(intent) ?: HOME, mapOf("Accept-Language" to "pt-BR,pt;q=0.9"))
-        web.requestFocus()
+        home()
     }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        startUrl(intent)?.let { web.loadUrl(it, mapOf("Accept-Language" to "pt-BR,pt;q=0.9")) }
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun label(text: String, size: Float = 16f) = TextView(this).apply {
+        this.text = text; textSize = size; setTextColor(Color.WHITE)
     }
-
-    /** A framextv link passed in the launch intent (e.g. `adb shell am start -d <url>`). */
-    private fun startUrl(intent: Intent?): String? {
-        val uri = intent?.data ?: return null
-        return if (uri.scheme == "https" && isOwnHost(uri.host)) uri.toString() else null
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private fun button(text: String, action: () -> Unit) = Button(this).apply {
+        this.text = text; isAllCaps = false; setTextColor(Color.WHITE); textSize = 15f
+        isFocusable = true
+        setPadding(dp(14),dp(8),dp(14),dp(8))
+        setBackgroundColor(panel)
+        setOnFocusChangeListener { _, focused -> setBackgroundColor(if (focused) accent else panel) }
+        setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(-2,-2).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
     }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
-
-    private fun showPlaybackInfo(json: String) {
-        try {
-            val info = JSONObject(json)
-            val id = info.optString("id").take(70)
-            if (id.isBlank()) return
-            val now = SystemClock.uptimeMillis()
-            if (activePlaybackId != id) {
-                activePlaybackId = id
-                playbackInfoStarted = now
-            }
-            val remain = 10000L - (now - playbackInfoStarted)
-            if (remain <= 0L) return
-            fun safe(field: String): String = info.optString(field, "Não informado")
-                .take(80)
-                .replace("\n", " ")
-                .replace("\r", " ")
-            playbackInfo.text = "RESOLUÇÃO: ${safe("resolution")}\n" +
-                "ÁUDIO ATUAL: ${safe("audio")}\n" +
-                "IDIOMA ORIGINAL: ${safe("original")}\n" +
-                "LEGENDAS: ${safe("subtitles")}"
-            playbackInfo.visibility = View.VISIBLE
-            root.bringChildToFront(playbackInfo)
-            uiHandler.removeCallbacks(hideInfo)
-            uiHandler.postDelayed(hideInfo, remain)
-        } catch (_: Exception) {
-            // Dados de metadados não confiáveis de players incorporados são ignorados.
-        }
+    private fun screen(view: View) { root.removeAllViews(); root.addView(view, FrameLayout.LayoutParams(-1,-1)) }
+    private fun arr(o: JSONObject?, key: String): List<JSONObject> {
+        val a = o?.optJSONArray(key) ?: JSONArray()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
     }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        // Nunca permita inspeção remota das páginas ou dos players.
-        with(web.settings) {
-            javaScriptEnabled = true // Required by the web interface.
-            domStorageEnabled = true
-            allowFileAccess = false
-            allowContentAccess = false
-            allowFileAccessFromFileURLs = false
-            allowUniversalAccessFromFileURLs = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            // window.open() goes to onCreateWindow, which refuses it: popups are blocked instead of replacing the page.
-            setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            builtInZoomControls = false
-            // Look like regular Chrome; some embed players refuse Android WebView.
-            userAgentString = userAgentString.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+ "), "")
-        }
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(web, false)
-        }
-        web.setBackgroundColor(BG)
-        web.isFocusable = true
-        web.isFocusableInTouchMode = true
-        // The legacy JavaScript bridge was visible to untrusted third-party video frames.
-        // Only the trusted main frame at the exact HTTPS origin can call these methods.
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(
-                web, "TVNative", setOf("https://framextv.pro"),
-                WebViewCompat.WebMessageListener { _, message, origin, isMainFrame, _ ->
-                    if (!isMainFrame || origin.scheme != "https" || origin.host != "framextv.pro") {
-                        return@WebMessageListener
-                    }
-                    val payload = message.data
-                    if (payload != null && payload.startsWith("playback:") && payload.length <= 800) {
-                        runOnUiThread { showPlaybackInfo(payload.removePrefix("playback:")) }
-                    }
-                    if (payload != null && payload.startsWith("page:") && payload.length <= 1000) {
-                        runOnUiThread { rememberPage(payload.removePrefix("page:")) }
-                    }
-                    when (payload) {
-                        "settings" -> runOnUiThread { showSettings() }
-                        "keyboard" -> runOnUiThread {
-                            web.requestFocus()
-                            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(web, 0)
-                        }
-                        "playing:1" -> runOnUiThread {
-                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        }
-                        "playing:0" -> runOnUiThread {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        }
-                    }
+    private fun movieTitle(m: JSONObject) = m.optString("title", "Sem título")
+    private fun genres(m: JSONObject) = arr(m.optJSONObject("meta"),"genres").map { it.optString("name") }
+    private fun collection(m: JSONObject) = m.optJSONObject("meta")?.optJSONObject("belongs_to_collection")?.optString("name").orEmpty()
+    private fun people(m: JSONObject) = m.optJSONObject("meta")?.optJSONObject("credits")
+    private fun personNames(m: JSONObject) = (arr(people(m),"cast").take(15) +
+        arr(people(m),"crew").filter { it.optString("job") == "Director" }).map { it.optString("name") }
+    private fun home() {
+        val outer = column().apply { setPadding(dp(28),dp(18),dp(28),dp(12)) }
+        val nav = row()
+        nav.addView(label("FrameXTV",30f).apply { setTypeface(null,Typeface.BOLD); setTextColor(accent) },
+            LinearLayout.LayoutParams(0,-2,1f))
+        nav.addView(button("+ Adicionar") { addMenu() })
+        nav.addView(button("Categorias") { categories() })
+        nav.addView(button("Buscar") { input("Buscar na biblioteca") { filter = "Busca: $it"; home() } })
+        nav.addView(button("Configurações") { settings() })
+        outer.addView(nav)
+        outer.addView(label(if (filter=="Todos") "Minha biblioteca" else filter,24f))
+        val scroll = ScrollView(this)
+        val list = column()
+        val movies = catalog.movies.filter { m -> when {
+            filter == "Todos" -> true
+            filter == "Favoritos" -> m.optBoolean("favorite")
+            filter == "Histórico" -> m.optLong("watched") > 0
+            filter == "Continuar assistindo" -> m.optLong("position") > 0
+            filter == "4K" -> m.optInt("height") >= 2160
+            filter.startsWith("Busca: ") -> (movieTitle(m) + " " + personNames(m).joinToString()).contains(filter.removePrefix("Busca: "),true)
+            else -> filter in genres(m) || filter == collection(m) || filter in personNames(m)
+        } }.let { if (filter=="Histórico") it.sortedByDescending { m -> m.optLong("watched") } else it }
+        fun shelf(title: String, items: List<JSONObject>) {
+            if (items.isEmpty()) return
+            list.addView(label(title,19f).apply { setPadding(0,dp(10),0,dp(5)) })
+            val h = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+            val r = row()
+            items.forEach { m ->
+                val card = column().apply {
+                    isFocusable = true; isClickable = true; setBackgroundColor(panel)
+                    setPadding(dp(5),dp(5),dp(5),dp(5))
+                    setOnFocusChangeListener { _, focus -> setBackgroundColor(if(focus) accent else panel) }
+                    setOnClickListener { details(m) }
+                    contentDescription = movieTitle(m)
                 }
-            )
+                val poster = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(panel) }
+                val path = m.optJSONObject("meta")?.optString("poster_path").orEmpty()
+                if (path.startsWith("/")) poster.load("https://image.tmdb.org/t/p/w342$path") { size(342,513) }
+                else poster.setImageResource(android.R.drawable.ic_media_play)
+                card.addView(poster,LinearLayout.LayoutParams(-1,dp(160)))
+                card.addView(label(movieTitle(m),14f).apply { maxLines = 2 })
+                val hgt = m.optInt("height")
+                val progress = m.optLong("position")
+                val duration = m.optLong("duration")
+                if (hgt > 0) card.addView(label("${hgt}p",12f))
+                if (progress > 0 && duration > 0) card.addView(ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
+                    max=100; this.progress=(progress * 100 / duration).coerceIn(0,100).toInt()
+                })
+                r.addView(card,LinearLayout.LayoutParams(dp(116),dp(226)).apply { setMargins(dp(3),0,dp(7),0) })
+            }
+            h.addView(r); list.addView(h)
         }
-
-        tvScript = "window.__tvConfig=" + config().toString() + ";\n" + assets.open("tv.js").bufferedReader().use { it.readText() }
-        // Injecting into every frame lets the remote also control the video inside the embed iframes.
-        injectAtStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-        if (injectAtStart) WebViewCompat.addDocumentStartJavaScript(web, tvScript, setOf("*"))
-
-        web.webViewClient = Client()
-        web.webChromeClient = Chrome()
+        if (filter=="Todos") {
+            shelf("Continuar assistindo",movies.filter { it.optLong("position") > 0 }.sortedByDescending { it.optLong("watched") }.take(15))
+            shelf("Adicionados recentemente",movies.take(30))
+            movies.drop(30).chunked(30).forEachIndexed { i, chunk -> shelf("Mais filmes • ${i+1}",chunk) }
+            movies.flatMap(::genres).distinct().take(8).forEach { g -> shelf(g,movies.filter { g in genres(it) }.take(15)) }
+        } else shelf(filter,movies)
+        if (movies.isEmpty()) list.addView(label("Nenhum filme nesta categoria. Use + Adicionar para inserir um vídeo autorizado."))
+        scroll.addView(list); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        outer.addView(label("Metadados: TMDB • Este produto usa a API TMDB, mas não é endossado nem certificado pelo TMDB.",11f))
+        screen(outer); nav.getChildAt(1).requestFocus()
     }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val code = event.keyCode
-        val down = event.action == KeyEvent.ACTION_DOWN
-        // Signal the last actual remote OK to the trusted top document only.
-        if (down && isRemoteOk(event)) js("window.__lastNativeOk=Date.now()")
-
-        if (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_SETTINGS) {
-            if (down && event.repeatCount == 0) showSettings()
-            return true
-        }
-        if (code == KeyEvent.KEYCODE_BACK) {
-            if (down && event.repeatCount == 0) backLong = false
-            else if (down && event.repeatCount > 0 && !backLong && event.eventTime - event.downTime >= 600L) {
-                backLong = true
-                showSettings()
-            } else if (event.action == KeyEvent.ACTION_UP && !backLong && !event.isCanceled) handleBack()
-            return true
-        }
-        val media = when (code) {
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> "playpause"
-            KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
-            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> "pause"
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_NEXT,
-            KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD, KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> "ff"
-            KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_PREVIOUS,
-            KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD, KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> "rew"
-            else -> null
-        }
-        if (media != null) {
-            if (down) js("window.__tv&&__tv.media('$media')")
-            return true
-        }
-        // Arrows and OK go to the page, where tv.js does the Netflix-style focus movement.
-        return super.dispatchKeyEvent(event)
+    private fun categories() {
+        val options = (listOf("Todos","Continuar assistindo","Favoritos","Histórico","4K") +
+            catalog.movies.flatMap(::genres) + catalog.movies.map(::collection).filter { it.isNotBlank() }).distinct()
+        AlertDialog.Builder(this).setTitle("Categorias").setItems(options.toTypedArray()) { _, n -> filter=options[n]; home() }.show()
     }
-
-    private fun isRemoteOk(e: KeyEvent): Boolean = when (e.keyCode) {
-        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BUTTON_A -> true
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
-            e.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 && e.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD
-        else -> false
-    }
-
-    /** Back: leave fullscreen video → close the open dialog → previous page → (twice) exit. */
-    private fun handleBack() {
-        if (customView != null) {
-            hideCustomView()
-            return
+    private fun input(title: String, initial: String = "", secret: Boolean = false, done: (String)->Unit) {
+        val edit = EditText(this).apply {
+            setText(initial); setSingleLine(true)
+            inputType = if(secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT
         }
-        web.evaluateJavascript("(function(){try{return !!(window.__tv&&__tv.back())}catch(e){return false}})()") { handled ->
-            if (handled == "true") return@evaluateJavascript
-            if (web.canGoBack()) {
-                web.goBack()
-            } else {
-                val now = SystemClock.uptimeMillis()
-                if (now - lastBackAt < 2000) finish()
-                else {
-                    lastBackAt = now
-                    Toast.makeText(this, getString(R.string.exit_hint), Toast.LENGTH_SHORT).show()
+        AlertDialog.Builder(this).setTitle(title).setView(edit).setPositiveButton("Confirmar") { _,_ ->
+            done(edit.text.toString().trim())
+        }.setNegativeButton("Cancelar",null).show()
+    }
+    private fun error(message: String) { if (!isFinishing) AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK",null).show() }
+    private fun <T> work(message: String, job: ()->T, done: (T)->Unit, failed: ((Throwable)->Unit)?=null) {
+        val wait = ProgressBar(this)
+        val dialog = AlertDialog.Builder(this).setTitle(message).setView(wait).setCancelable(false).create()
+        dialog.show()
+        worker.execute {
+            val result = runCatching(job)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                dialog.dismiss()
+                result.fold(done) { if (failed != null) failed(it) else error(it.message ?: "Não foi possível concluir.") }
+            }
+        }
+    }
+    private fun settings() {
+        AlertDialog.Builder(this).setTitle("Configurações").setItems(arrayOf("Token de leitura TMDB","Limpar cache de vídeo","Sobre")) { _,n ->
+            when(n) {
+                0 -> input("Token de leitura da API TMDB",secret=true) { catalog.token=it; Toast.makeText(this,"Configuração salva",Toast.LENGTH_SHORT).show() }
+                1 -> { cache?.release(); cache=null; File(cacheDir,"stream").deleteRecursively(); Toast.makeText(this,"Cache limpo",Toast.LENGTH_SHORT).show() }
+                2 -> error("FrameXTV 2.0 beta • Biblioteca de arquivos autorizados.\nTMDB: themoviedb.org\nCache de vídeo: até 128 MB. Qualidade depende do arquivo e da TV.")
+            }
+        }.show()
+    }
+    private fun addMenu(replace: JSONObject? = null) {
+        AlertDialog.Builder(this).setTitle(if (replace == null) "Adicionar vídeo autorizado" else "Substituir link").setItems(arrayOf("Link HTTPS ou código Downloader","Enviar pelo celular (QR Code)")) { _, n ->
+            if(n==0) input("Link HTTPS ou código Downloader") { accept(it,replace) }
+            else phone { accept(it,replace) }
+        }.show()
+    }
+    private fun accept(value: String, replace: JSONObject? = null) {
+        val url = runCatching { SourceResolver.normalize(value) }.getOrElse { error(it.message.orEmpty()); return }
+        work("Verificando arquivo…",{ SourceResolver.probe(url) },{ result ->
+            if(result.video) register(result,url,replace) else browse(url,replace)
+        }, { browse(url,replace) })
+    }
+    private fun browse(origin: String, replace: JSONObject?) {
+        val box = column()
+        val nav = row()
+        val web = WebView(this)
+        browser=web
+        nav.addView(button("Voltar") { if(web.canGoBack()) web.goBack() else closeBrowser() })
+        nav.addView(button("Usar endereço atual") { web.url?.let { capture(it, "", origin,replace) } })
+        nav.addView(button("Fechar") { closeBrowser() })
+        box.addView(nav); box.addView(web,LinearLayout.LayoutParams(-1,0,1f))
+        web.settings.apply {
+            javaScriptEnabled = true; domStorageEnabled = true; allowFileAccess = false; allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW; javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                return !request.url.scheme.equals("https",true) || request.url.userInfo != null
+            }
+        }
+        web.setDownloadListener { url, _, disposition, mime, _ ->
+            val name = android.webkit.URLUtil.guessFileName(url,disposition,mime)
+            capture(url,name,origin,replace)
+        }
+        screen(box); web.loadUrl(origin); web.requestFocus()
+    }
+    private fun closeBrowser() { browser?.apply { stopLoading(); (parent as? android.view.ViewGroup)?.removeView(this); destroy() }; browser=null; home() }
+    private fun capture(url: String, name: String, origin: String, replace: JSONObject?) {
+        work("Verificando download…",{ SourceResolver.probe(url,name) },{ result ->
+            if(result.video) { closeBrowser(); register(result,origin,replace) }
+            else error("O download não é um arquivo de vídeo diretamente acessível. ZIP, blob, login e arquivos protegidos não são suportados.")
+        })
+    }
+    private fun register(source: SourceResolver.Result, origin: String, replace: JSONObject?) {
+        val notice = if(source.seekable) "Servidor aceitou download parcial." else "O servidor não confirmou download parcial; avançar e retroceder pode não funcionar."
+        AlertDialog.Builder(this).setTitle(source.filename).setMessage("$notice\nAdicionar somente arquivos que você tem autorização para assistir?")
+            .setPositiveButton("Confirmar") { _,_ ->
+                if (replace != null) {
+                    replace.put("source",source.url).put("origin",origin).put("filename",source.filename).put("mime",source.mime.orEmpty()).put("seekable",source.seekable)
+                    catalog.save(); details(replace)
+                } else {
+                    val guess = MovieNames.guess(source.filename)
+                    identify(guess.title,guess.year) { meta,title -> details(catalog.add(source,origin,meta,title)) }
                 }
+            }.setNegativeButton("Cancelar",null).show()
+    }
+    private fun identify(title: String, year: String?, done: (JSONObject?,String)->Unit) {
+        if(catalog.token.isBlank()) { input("Título (TMDB ainda não configurado)",title) { done(null,it.ifBlank { title }) }; return }
+        work("Buscando no TMDB…",{ Tmdb(catalog.token).search(title,year) },{ results ->
+            val names = results.map { "${it.optString("title")} (${it.optString("release_date").take(4)})" } + listOf("Corrigir título","Inserir ID do TMDB","Salvar sem metadados")
+            AlertDialog.Builder(this).setTitle("Confirme o filme").setItems(names.toTypedArray()) { _,n ->
+                when {
+                    n < results.size -> fetchMeta(results[n].optInt("id"),done)
+                    n == results.size -> input("Título para pesquisa",title) { identify(it,null,done) }
+                    n == results.size+1 -> input("ID do filme no TMDB") { v -> v.toIntOrNull()?.let { fetchMeta(it,done) } ?: error("ID inválido.") }
+                    else -> done(null,title)
+                }
+            }.setNegativeButton("Cancelar",null).show()
+        }, { e -> AlertDialog.Builder(this).setMessage(e.message ?: "TMDB indisponível").setPositiveButton("Salvar sem metadados") { _,_->done(null,title) }.setNegativeButton("Cancelar",null).show() })
+    }
+    private fun fetchMeta(id:Int,done:(JSONObject?,String)->Unit) {
+        work("Carregando detalhes…",{ Tmdb(catalog.token).details(id) },{ meta -> done(meta,meta.optString("title")) })
+    }
+    private fun details(m: JSONObject) {
+        val meta=m.optJSONObject("meta")
+        val credits=people(m)
+        val directors=arr(credits,"crew").filter { it.optString("job")=="Director" }
+        val cast=arr(credits,"cast").take(15)
+        val scroll=ScrollView(this)
+        val content=column().apply { setPadding(dp(32),dp(22),dp(32),dp(22)) }
+        val top=row()
+        val poster=ImageView(this).apply { scaleType=ImageView.ScaleType.CENTER_CROP }
+        val path=meta?.optString("poster_path").orEmpty()
+        if(path.startsWith("/")) poster.load("https://image.tmdb.org/t/p/w342$path")
+        top.addView(poster,LinearLayout.LayoutParams(dp(135),dp(202)))
+        val info=column().apply { setPadding(dp(18),0,0,0) }
+        info.addView(label(movieTitle(m),30f))
+        info.addView(label(listOf(meta?.optString("release_date")?.take(4).orEmpty(),genres(m).joinToString(" • "), if(m.optInt("height")>0) "${m.optInt("height")}p" else "").filter { it.isNotBlank() }.joinToString(" • ")))
+        info.addView(label(meta?.optString("overview").orEmpty().ifBlank { "Sem sinopse disponível." }))
+        info.addView(label("Direção: "+directors.joinToString { it.optString("name") }.ifBlank {"Não informada"}))
+        info.addView(label("Coleção: "+collection(m).ifBlank {"—"}))
+        top.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+        content.addView(top)
+        val actions=row()
+        actions.addView(button(if(m.optLong("position")>0) "Continuar" else "Assistir") { play(m) })
+        actions.addView(button(if(m.optBoolean("favorite")) "Remover favorito" else "Favoritar") { m.put("favorite",!m.optBoolean("favorite"));catalog.save();details(m) })
+        actions.addView(button("Trocar link") { addMenu(m) })
+        actions.addView(button("Editar identificação") { identify(movieTitle(m),null) { metadata,title -> if(metadata!=null)m.put("meta",metadata);m.put("title",title);catalog.save();details(m) } })
+        val trailer=arr(meta?.optJSONObject("videos"),"results").firstOrNull { it.optString("site")=="YouTube" && it.optString("type")=="Trailer" }
+        if(trailer!=null) actions.addView(button("Trailer") {
+            val key=trailer.optString("key")
+            if(key.matches(Regex("[A-Za-z0-9_-]{11}"))) runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/watch?v=$key"))) }.onFailure { error("Nenhum aplicativo para assistir ao trailer.") }
+        })
+        content.addView(actions)
+        val actors=HorizontalScrollView(this); val r=row()
+        (directors+cast).distinctBy { it.optInt("id") }.forEach { p ->
+            val col=column(); val image=ImageView(this)
+            val photo=p.optString("profile_path")
+            if(photo.startsWith("/")) image.load("https://image.tmdb.org/t/p/w185$photo")
+            col.addView(image,LinearLayout.LayoutParams(dp(90),dp(110)))
+            col.addView(button(p.optString("name")) { filter=p.optString("name"); home() })
+            r.addView(col)
+        }; actors.addView(r); content.addView(actors)
+        content.addView(button("Remover da biblioteca") { AlertDialog.Builder(this).setMessage("Remover filme e progresso?").setPositiveButton("Remover") { _,_->catalog.movies.remove(m);catalog.save();home() }.setNegativeButton("Cancelar",null).show() })
+        content.addView(button("Voltar") { home() })
+        scroll.addView(content);screen(scroll);actions.getChildAt(0).requestFocus()
+    }
+    private fun play(m: JSONObject) {
+        releasePlayer()
+        val cacheInstance=cache ?: SimpleCache(File(cacheDir,"stream"),LeastRecentlyUsedCacheEvictor(128L*1024*1024),StandaloneDatabaseProvider(this)).also { cache=it }
+        val factory=CacheDataSource.Factory().setCache(cacheInstance).setUpstreamDataSourceFactory(
+            DefaultHttpDataSource.Factory().setConnectTimeoutMs(10000).setReadTimeoutMs(20000))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val exo=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000,45000,1500,3000).setTargetBufferBytes(32*1024*1024).build()).build()
+        player=exo;active=m
+        val view=PlayerView(this).apply { player=exo; useController=true; controllerShowTimeoutMs=5000 }
+        val overlay=FrameLayout(this);overlay.addView(view,FrameLayout.LayoutParams(-1,-1));screen(overlay)
+        val tracks=button("Áudio / legendas") { trackMenu(exo) }
+        overlay.addView(tracks,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END))
+        exo.trackSelectionParameters=exo.trackSelectionParameters.buildUpon().setPreferredAudioLanguages("pt-BR","pt").setPreferredTextLanguages("pt-BR","pt").clearVideoSizeConstraints().build()
+        exo.addListener(object:Player.Listener {
+            override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) { if(size.height>0){m.put("height",size.height);catalog.save()} }
+            override fun onPlayerError(e: PlaybackException) {
+                val pos=exo.currentPosition
+                persistPlayback();releasePlayer();home()
+                AlertDialog.Builder(this@MainActivity).setTitle("Não foi possível reproduzir").setMessage("O endereço pode ter expirado ou o formato não é compatível. Posição salva.")
+                    .setPositiveButton("Tentar novamente"){_,_->m.put("position",pos);play(m)}
+                    .setNeutralButton("Abrir origem"){_,_->browse(m.optString("origin"),m)}
+                    .setNegativeButton("Voltar",null).show()
+            }
+            override fun onPlaybackStateChanged(state:Int) { if(state==Player.STATE_ENDED){m.put("position",0);catalog.save()} }
+        })
+        val item=MediaItem.Builder().setUri(m.optString("source"))
+        when(m.optString("mime").substringBefore(';')) {
+            "application/vnd.apple.mpegurl","application/x-mpegurl" -> item.setMimeType("application/x-mpegURL")
+            "application/dash+xml" -> item.setMimeType("application/dash+xml")
+        }
+        exo.setMediaItem(item.build());exo.seekTo(m.optLong("position"));exo.prepare();exo.playWhenReady=true
+        m.put("watched",System.currentTimeMillis());catalog.save();ui.postDelayed(tick,5000);view.requestFocus()
+    }
+    private fun trackMenu(exo: ExoPlayer) {
+        val opts=mutableListOf<Pair<String,()->Unit>>()
+        opts.add("Legendas desativadas" to { exo.trackSelectionParameters=exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT,true).build() })
+        exo.currentTracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO || it.type == androidx.media3.common.C.TRACK_TYPE_TEXT }.forEach { group ->
+            for(i in 0 until group.length) if(group.isTrackSupported(i)) {
+                val f=group.getTrackFormat(i)
+                val type=if(group.type==androidx.media3.common.C.TRACK_TYPE_AUDIO)"Áudio" else "Legenda"
+                opts.add("$type: ${f.label ?: f.language ?: "Faixa ${i+1}"}" to {
+                    exo.trackSelectionParameters=exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(group.type,false)
+                        .setOverrideForType(androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup,i)).build()
+                })
             }
         }
+        AlertDialog.Builder(this).setTitle("Faixas disponíveis").setItems(opts.map{it.first}.toTypedArray()){_,n->opts[n].second()}.show()
     }
-
-    private fun js(code: String) = web.evaluateJavascript(code, null)
-
-    private fun hideCustomView() {
-        val view = customView ?: return
-        customView = null
-        root.removeView(view)
-        customCallback?.onCustomViewHidden()
-        customCallback = null
-        web.visibility = View.VISIBLE
-        web.requestFocus()
-        hideSystemBars()
+    private fun persistPlayback() { val p=player ?: return; val m=active ?: return
+        m.put("position",if(p.playbackState==Player.STATE_ENDED)0 else p.currentPosition.coerceAtLeast(0))
+        if(p.duration>0)m.put("duration",p.duration);catalog.save()
     }
-
-    @Suppress("DEPRECATION")
-    private fun hideSystemBars() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.let {
-                it.hide(WindowInsets.Type.systemBars())
-                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        } else {
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        }
+    private fun releasePlayer() { persistPlayback(); ui.removeCallbacks(tick);val old=player;player=null;active=null;old?.release() }
+    private fun phone(done:(String)->Unit) {
+        runCatching {
+            var qrDialog: AlertDialog? = null
+            val inbox=PhoneInbox { value -> ui.postDelayed({
+                qrDialog?.dismiss(); pairing?.stop();pairing=null
+                AlertDialog.Builder(this).setTitle("Link recebido").setMessage(value.take(250)).setPositiveButton("Usar"){_,_->done(value)}.setNegativeButton("Recusar",null).show()
+            },350) }
+            pairing=inbox;inbox.start()
+            val box=column();box.addView(label("Escaneie na mesma rede Wi-Fi. Não envie links privados."))
+            val qr=ImageView(this);qr.setImageBitmap(inbox.qr());box.addView(qr,LinearLayout.LayoutParams(dp(220),dp(220)))
+            box.addView(label(inbox.address(),14f))
+            val dialog=AlertDialog.Builder(this).setTitle("Enviar pelo celular").setView(box).setNegativeButton("Fechar",null).create()
+            qrDialog=dialog
+            dialog.setOnDismissListener { inbox.stop();if(pairing===inbox)pairing=null };dialog.show()
+            ui.postDelayed({if(pairing===inbox)dialog.dismiss()},120000)
+        }.onFailure { pairing?.stop();pairing=null;error("Rede local indisponível.") }
     }
-
-    override fun onResume() {
-        super.onResume()
-        web.onResume()
-        hideSystemBars()
-    }
-
-    override fun onPause() {
-        js("window.__tv&&__tv.media('pause')")
-        web.onPause()
-        CookieManager.getInstance().flush()
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        super.onPause()
-    }
-
-    override fun onDestroy() {
-        uiHandler.removeCallbacks(hideInfo)
-        root.removeView(web)
-        web.destroy()
-        super.onDestroy()
-    }
-
-    private fun isOwnHost(host: String?) = host != null && OWN_HOSTS.any { it == host }
-
-    private fun isAdHost(host: String?) =
-        host != null && AD_HOSTS.any { host == it || host.endsWith(".$it") }
-
-    /** Analytics and the Chromecast *sender* library: pure CPU cost on a TV that is itself the screen. */
-    private fun isUselessOnTv(url: Uri): Boolean {
-        val host = url.host ?: return false
-        if (TRACKER_HOSTS.any { host == it || host.endsWith(".$it") }) return true
-        return host == "www.gstatic.com" && url.path.orEmpty().startsWith("/cv/js/sender")
-    }
-
-    private inner class Client : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            if (!request.isForMainFrame) return false
-            val url = request.url
-            return !(url.scheme == "https" && isOwnHost(url.host))
-        }
-
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-            // Reject insecure cleartext resources from third-party players too.
-            if (request.url.scheme == "http") {
-                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-            }
-            if (!isAdHost(request.url.host) && !isUselessOnTv(request.url)) return null
-            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-        }
-
-        override fun onPageFinished(view: WebView, url: String) {
-            // Older WebView without document-start scripts: inject into the top page only.
-            if (!injectAtStart) view.evaluateJavascript(tvScript, null)
-            rememberPage(url)
-        }
-
-        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            if (view !== web) return true
-            val now = SystemClock.uptimeMillis()
-            val destination = if (now - lastRendererCrash < 30000L) HOME else lastSafePage
-            lastRendererCrash = now
-            if (customView != null) hideCustomView()
-            playbackInfo.visibility = View.GONE
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            root.removeView(view)
-            view.destroy()
-            web = WebView(this@MainActivity)
-            root.addView(web, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            setupWebView()
-            web.loadUrl(destination)
-            web.requestFocus()
-            Toast.makeText(this@MainActivity, "Reprodução recuperada. Se necessário, selecione o vídeo novamente.", Toast.LENGTH_LONG).show()
-            return true
-        }
-
-        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) showError(view, request.url, "Confira sua conexão com a internet e tente novamente.")
-        }
-    }
-
-    private fun showError(view: WebView, url: Uri, reason: String) {
-        val safeReason = android.text.TextUtils.htmlEncode(reason)
-        val html = """
-            <html lang="pt-BR"><body style="background:#09090b;color:#fff;font-family:sans-serif;display:flex;
-            flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0">
-            <h2>Não foi possível acessar o FrameXTV</h2><p style="color:#a1a1aa">$safeReason</p>
-            <button id="r" autofocus style="font-size:20px;padding:12px 32px;border-radius:8px;border:0;
-            background:#e50914;color:#fff" onclick="location.href='$HOME'">Tentar novamente</button>
-            <script>document.getElementById('r').focus()</script></body></html>
-        """.trimIndent()
-        view.loadDataWithBaseURL(HOME, html, "text/html", "utf-8", url.toString())
-    }
-
-    private inner class Chrome : WebChromeClient() {
-        override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message) = false
-
-        override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-            if (customView != null) {
-                callback.onCustomViewHidden()
-                return
-            }
-            customView = view
-            customCallback = callback
-            root.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            root.bringChildToFront(playbackInfo)
-            view.isFocusable = true
-            view.requestFocus()
-            hideSystemBars()
-        }
-
-        override fun onHideCustomView() = hideCustomView()
-
-        // Without this, paused videos show WebView's grey "play" placeholder.
-        override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-
-        override fun onPermissionRequest(request: PermissionRequest) = request.deny()
-    }
-
+    override fun onBackPressed() { when { player!=null->{releasePlayer();home()};browser!=null->closeBrowser();else->{filter="Todos";home()} } }
+    override fun onStop() { super.onStop(); if(player!=null){releasePlayer();home()};pairing?.stop();pairing=null }
+    override fun onDestroy() { releasePlayer();browser?.destroy();pairing?.stop();cache?.release();worker.shutdownNow();ui.removeCallbacksAndMessages(null);super.onDestroy() }
 }

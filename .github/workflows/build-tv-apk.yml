@@ -2,8 +2,13 @@ name: Build TV test APK
 
 on:
   push:
-    branches: [main, 'fix/player-floating-ads']
+    branches: ['dev/personal-streaming-v2']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publicar APK (somente main, após autorização)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -16,30 +21,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check restrictive manifest and bridge
-        shell: bash
+      - name: Check restrictive manifest
         run: |
-          set -euo pipefail
           grep -q 'android:allowBackup="false"' app/src/main/AndroidManifest.xml
           grep -q 'android:usesCleartextTraffic="false"' app/src/main/AndroidManifest.xml
           ! grep -q 'BIND_ACCESSIBILITY_SERVICE' app/src/main/AndroidManifest.xml
-          test ! -f app/src/main/java/com/couchframe/tv/RemoteButtonService.kt
           ! grep -q 'addJavascriptInterface(' app/src/main/java/com/couchframe/tv/MainActivity.kt
-          ! grep -q 'window.TVApp' app/src/main/assets/tv.js
-          grep -q 'https://framextv.pro/' app/src/main/java/com/couchframe/tv/MainActivity.kt
-          grep -q 'setAcceptThirdPartyCookies(web, false)' app/src/main/java/com/couchframe/tv/MainActivity.kt
-          grep -q 'Pressione VOLTAR novamente' app/src/main/res/values/strings.xml
-          grep -q 'Não foi possível acessar o FrameXTV' app/src/main/java/com/couchframe/tv/MainActivity.kt
-          grep -q "maximumQuality: cfg.quality" app/src/main/assets/tv.js
-          grep -q 'brazilianAudio: cfg.audio' app/src/main/assets/tv.js
-          grep -q 'infoDurationMs: 10000' app/src/main/assets/tv.js
-          grep -q 'showPlaybackInfo' app/src/main/java/com/couchframe/tv/MainActivity.kt
-
-      - name: Check injected JavaScript syntax
-        run: node --check app/src/main/assets/tv.js
-
-      - name: Test floating ad regression fixtures
-        run: node --test tests/floating-ads.test.cjs
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -82,7 +69,7 @@ jobs:
       - name: Build release APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          ./gradlew :app:testReleaseUnitTest :app:assembleRelease --no-daemon --stacktrace
 
       - name: Inspect APK and calculate hash
         shell: bash
@@ -103,16 +90,24 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk FrameXTV-para-TV-pt-BR.apk
           sha256sum FrameXTV-para-TV-pt-BR.apk > FrameXTV-para-TV-pt-BR.apk.sha256
 
+      - name: Store test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FrameXTV-2.0-beta1
+          path: |
+            FrameXTV-para-TV-pt-BR.apk
+            FrameXTV-para-TV-pt-BR.apk.sha256
+
       - name: Publish direct APK download
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.3.${GITHUB_RUN_NUMBER}-ptbr"
+          TAG="v2.0.${GITHUB_RUN_NUMBER}-ptbr"
           gh release create "$TAG" \
             "FrameXTV-para-TV-pt-BR.apk" \
             "FrameXTV-para-TV-pt-BR.apk.sha256" \
             --title "FrameXTV para TV — Português do Brasil ($TAG)" \
-            --notes "APK de teste para Android TV/Google TV. Qualidade automática, navegação D-pad, ocultação de anúncios flutuantes, configurações, histórico e favoritos locais, retomada e recuperação quando suportadas. Abra configurações com MENU ou mantendo VOLTAR pressionado. Recursos dependem do player externo. Assinatura de teste variável sem chave configurada. Não desative o Play Protect."
+            --notes "Biblioteca pessoal de vídeos autorizados com Media3, TMDB e códigos de link. Compatibilidade depende do servidor e do dispositivo. Assinatura de teste variável sem chave configurada. Não desative o Play Protect."
