@@ -25,11 +25,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -46,7 +42,6 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private var player: ExoPlayer? = null
     private var active: JSONObject? = null
-    private var cache: SimpleCache? = null
     private var browser: WebView? = null
     private var pairing: PhoneInbox? = null
     private val worker = Executors.newSingleThreadExecutor()
@@ -64,6 +59,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        File(cacheDir,"stream").deleteRecursively() // remove old beta media cache
         catalog = Catalog(this)
         root = FrameLayout(this).apply { setBackgroundColor(bg) }
         setContentView(root)
@@ -190,8 +186,8 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Configurações").setItems(arrayOf("Token de leitura TMDB","Limpar cache de vídeo","Sobre")) { _,n ->
             when(n) {
                 0 -> input("Token de leitura da API TMDB",secret=true) { catalog.token=it; Toast.makeText(this,"Configuração salva",Toast.LENGTH_SHORT).show() }
-                1 -> { cache?.release(); cache=null; File(cacheDir,"stream").deleteRecursively(); Toast.makeText(this,"Cache limpo",Toast.LENGTH_SHORT).show() }
-                2 -> error("FrameXTV 2.0 beta • Biblioteca de arquivos autorizados.\nTMDB: themoviedb.org\nCache de vídeo: até 128 MB. Qualidade depende do arquivo e da TV.")
+                1 -> { File(cacheDir,"stream").deleteRecursively(); Toast.makeText(this,"Cache limpo",Toast.LENGTH_SHORT).show() }
+                2 -> error("FrameXTV 2.0 beta • Biblioteca de arquivos autorizados.\nTMDB: themoviedb.org\nStreaming sem cache de vídeo em disco; buffer em memória de aproximadamente 32 MB. Qualidade depende do arquivo e da TV.")
             }
         }.show()
     }
@@ -203,45 +199,88 @@ class MainActivity : Activity() {
     }
     private fun accept(value: String, replace: JSONObject? = null) {
         val url = runCatching { SourceResolver.normalize(value) }.getOrElse { error(it.message.orEmpty()); return }
+        if(TransferIt.handle(url)!=null){ selectTransfer(url,replace);return }
         work("Verificando arquivo…",{ SourceResolver.probe(url) },{ result ->
-            if(result.video) register(result,url,replace) else browse(url,replace)
+            when {
+                TransferIt.handle(result.url)!=null -> selectTransfer(result.url,replace)
+                result.video && result.seekable -> register(result,url,replace)
+                result.video -> error("Este servidor não permite streaming parcial. Nenhum arquivo foi baixado.")
+                else -> browse(url,replace)
+            }
         }, { browse(url,replace) })
     }
+    private fun selectTransfer(origin:String,replace:JSONObject?) {
+        work("Localizando vídeos no Transfer.it…",{TransferIt.list(origin)},{ entries ->
+            fun choose(entry:TransferIt.FileEntry){
+                work("Validando streaming por partes…",{SourceResolver.probe(entry.url,entry.name)},{ result ->
+                    if(result.video && result.seekable)register(result,origin,replace)
+                    else transferUnavailable(origin,replace)
+                },{transferUnavailable(origin,replace)})
+            }
+            if(entries.size==1)choose(entries.first())
+            else AlertDialog.Builder(this).setTitle("Escolha o vídeo para streaming")
+                .setItems(entries.map{"${it.name} • ${String.format(java.util.Locale.ROOT,"%.2f",it.size/1e9)} GB"}.toTypedArray()){_,n->choose(entries[n])}
+                .setNegativeButton("Cancelar",null).show()
+        },{transferUnavailable(origin,replace)})
+    }
+    private fun transferUnavailable(origin:String,replace:JSONObject?) {
+        AlertDialog.Builder(this).setTitle("Streaming não confirmado")
+            .setMessage("O Transfer.it não forneceu um endereço de vídeo com acesso parcial ou a transferência não está acessível. Nenhum vídeo foi baixado. Você pode localizar o arquivo individual no navegador; o FrameXTV só aceitará uma fonte de streaming válida.")
+            .setPositiveButton("Localizar no navegador"){_,_->browse(origin,replace)}
+            .setNegativeButton("Voltar",null).show()
+    }
     private fun browse(origin: String, replace: JSONObject?) {
+
         val box = column()
         val nav = row()
         val web = WebView(this)
         browser=web
         nav.addView(button("Voltar") { if(web.canGoBack()) web.goBack() else closeBrowser() })
-        nav.addView(button("Usar endereço atual") { web.url?.let { capture(it, "", origin,replace) } })
+        nav.addView(button("Capturar streaming") { web.url?.let { capture(it, "", origin,replace) } })
         nav.addView(button("Fechar") { closeBrowser() })
         box.addView(nav); box.addView(web,LinearLayout.LayoutParams(-1,0,1f))
         web.settings.apply {
-            javaScriptEnabled = true; domStorageEnabled = true; allowFileAccess = false; allowContentAccess = false
+            javaScriptEnabled = true; domStorageEnabled = true; allowFileAccess = false; allowContentAccess = false; cacheMode = WebSettings.LOAD_NO_CACHE
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW; javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        val capturing=java.util.concurrent.atomic.AtomicBoolean(false)
         web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):android.webkit.WebResourceResponse? {
+                val url=request.url.toString()
+                val path=request.url.path.orEmpty()
+                val media=SourceResolver.isVideo(null,path)
+                val transferFile=TransferIt.requestHeaders(url).isNotEmpty()
+                if(request.method=="GET" && (media || transferFile)){
+                    if(capturing.compareAndSet(false,true)) runOnUiThread {
+                        capture(url,request.url.getQueryParameter("fn").orEmpty(),origin,replace) {capturing.set(false)}
+                    }
+                    return android.webkit.WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+                return null
+            }
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 return !request.url.scheme.equals("https",true) || request.url.userInfo != null
             }
         }
         web.setDownloadListener { url, _, disposition, mime, _ ->
             val name = android.webkit.URLUtil.guessFileName(url,disposition,mime)
-            capture(url,name,origin,replace)
+            if(capturing.compareAndSet(false,true))capture(url,name,origin,replace){capturing.set(false)}
         }
         screen(box); web.loadUrl(origin); web.requestFocus()
     }
-    private fun closeBrowser() { browser?.apply { stopLoading(); (parent as? android.view.ViewGroup)?.removeView(this); destroy() }; browser=null; home() }
-    private fun capture(url: String, name: String, origin: String, replace: JSONObject?) {
-        work("Verificando download…",{ SourceResolver.probe(url,name) },{ result ->
-            if(result.video) { closeBrowser(); register(result,origin,replace) }
-            else error("O download não é um arquivo de vídeo diretamente acessível. ZIP, blob, login e arquivos protegidos não são suportados.")
-        })
+    private fun closeBrowser() { browser?.apply { stopLoading(); clearCache(true); (parent as? android.view.ViewGroup)?.removeView(this); destroy() }; browser=null; home() }
+    private fun capture(url: String, name: String, origin: String, replace: JSONObject?, finished:()->Unit = {}) {
+        work("Verificando streaming…",{ SourceResolver.probe(url,name) },{ result ->
+            finished()
+            if(result.video && result.seekable) { closeBrowser(); register(result,origin,replace) }
+            else error("O servidor não confirmou streaming parcial. ZIP, blob, login e arquivos protegidos não são suportados.")
+        },{finished();error("Não foi possível confirmar streaming parcial. Nenhum vídeo foi baixado.")})
     }
     private fun register(source: SourceResolver.Result, origin: String, replace: JSONObject?) {
-        val notice = if(source.seekable) "Servidor aceitou download parcial." else "O servidor não confirmou download parcial; avançar e retroceder pode não funcionar."
+        if(!source.seekable){error("O servidor não permite streaming parcial.");return}
+        val notice = "Fonte compatível com streaming. Não será salvo um arquivo de vídeo."
         AlertDialog.Builder(this).setTitle(source.filename).setMessage("$notice\nAdicionar somente arquivos que você tem autorização para assistir?")
             .setPositiveButton("Confirmar") { _,_ ->
                 if (replace != null) {
@@ -316,12 +355,12 @@ class MainActivity : Activity() {
     }
     private fun play(m: JSONObject) {
         releasePlayer()
-        val cacheInstance=cache ?: SimpleCache(File(cacheDir,"stream"),LeastRecentlyUsedCacheEvictor(128L*1024*1024),StandaloneDatabaseProvider(this)).also { cache=it }
-        val factory=CacheDataSource.Factory().setCache(cacheInstance).setUpstreamDataSourceFactory(
-            DefaultHttpDataSource.Factory().setConnectTimeoutMs(10000).setReadTimeoutMs(20000))
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val manifest=SourceResolver.isManifest(m.optString("mime"),m.optString("filename"))
+        val factory: androidx.media3.datasource.DataSource.Factory =
+            if(manifest) DefaultHttpDataSource.Factory().setConnectTimeoutMs(10000).setReadTimeoutMs(20000)
+            else androidx.media3.datasource.DataSource.Factory { RangeDataSource() }
         val exo=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(factory))
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000,45000,1500,3000).setTargetBufferBytes(32*1024*1024).build()).build()
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000,45000,1500,3000).setTargetBufferBytes(32*1024*1024).setPrioritizeTimeOverSizeThresholds(false).build()).build()
         player=exo;active=m
         val view=PlayerView(this).apply { player=exo; useController=true; controllerShowTimeoutMs=5000 }
         val overlay=FrameLayout(this);overlay.addView(view,FrameLayout.LayoutParams(-1,-1));screen(overlay)
@@ -335,15 +374,15 @@ class MainActivity : Activity() {
                 persistPlayback();releasePlayer();home()
                 AlertDialog.Builder(this@MainActivity).setTitle("Não foi possível reproduzir").setMessage("O endereço pode ter expirado ou o formato não é compatível. Posição salva.")
                     .setPositiveButton("Tentar novamente"){_,_->m.put("position",pos);play(m)}
-                    .setNeutralButton("Abrir origem"){_,_->browse(m.optString("origin"),m)}
+                    .setNeutralButton("Abrir origem"){_,_->accept(m.optString("origin"),m)}
                     .setNegativeButton("Voltar",null).show()
             }
             override fun onPlaybackStateChanged(state:Int) { if(state==Player.STATE_ENDED){m.put("position",0);catalog.save()} }
         })
         val item=MediaItem.Builder().setUri(m.optString("source"))
-        when(m.optString("mime").substringBefore(';')) {
-            "application/vnd.apple.mpegurl","application/x-mpegurl" -> item.setMimeType("application/x-mpegURL")
-            "application/dash+xml" -> item.setMimeType("application/dash+xml")
+        when {
+            m.optString("mime").substringBefore(';') in listOf("application/vnd.apple.mpegurl","application/x-mpegurl") || m.optString("filename").endsWith(".m3u8",true) -> item.setMimeType("application/x-mpegURL")
+            m.optString("mime").substringBefore(';') == "application/dash+xml" || m.optString("filename").endsWith(".mpd",true) -> item.setMimeType("application/dash+xml")
         }
         exo.setMediaItem(item.build());exo.seekTo(m.optLong("position"));exo.prepare();exo.playWhenReady=true
         m.put("watched",System.currentTimeMillis());catalog.save();ui.postDelayed(tick,5000);view.requestFocus()
@@ -387,5 +426,5 @@ class MainActivity : Activity() {
     }
     override fun onBackPressed() { when { player!=null->{releasePlayer();home()};browser!=null->closeBrowser();else->{filter="Todos";home()} } }
     override fun onStop() { super.onStop(); if(player!=null){releasePlayer();home()};pairing?.stop();pairing=null }
-    override fun onDestroy() { releasePlayer();browser?.destroy();pairing?.stop();cache?.release();worker.shutdownNow();ui.removeCallbacksAndMessages(null);super.onDestroy() }
+    override fun onDestroy() { releasePlayer();browser?.destroy();pairing?.stop();worker.shutdownNow();ui.removeCallbacksAndMessages(null);super.onDestroy() }
 }

@@ -103,14 +103,14 @@ jobs:
       - name: Store test APK
         uses: actions/upload-artifact@v4
         with:
-          name: FrameXTV-2.0-beta1
+          name: FrameXTV-2.0-beta2
           path: |
             FrameXTV-para-TV-pt-BR.apk
             FrameXTV-para-TV-pt-BR.apk.sha256
 
       - name: Publish direct APK download
         if: >-
-          (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish approved 2.0 beta')
+          (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: streaming only beta2')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -121,4 +121,4 @@ jobs:
             "FrameXTV-para-TV-pt-BR.apk" \
             "FrameXTV-para-TV-pt-BR.apk.sha256" \
             --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta — Português do Brasil ($TAG)" \
-            --notes "Biblioteca pessoal de vídeos autorizados com Media3, TMDB e códigos de link. Compatibilidade depende do servidor e do dispositivo. Assinatura de teste variável sem chave configurada. Não desative o Play Protect."
+            --notes "Streaming por intervalos, sem armazenamento de vídeo, com integração Transfer.it para links públicos. Compatibilidade depende do servidor e do dispositivo. Assinatura de teste variável sem chave configurada. Não desative o Play Protect."
