@@ -49,6 +49,8 @@ jobs:
 
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Configure persistent signing when available
         shell: bash
@@ -69,7 +71,15 @@ jobs:
       - name: Build release APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:testReleaseUnitTest :app:assembleRelease --no-daemon --stacktrace
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew :app:testReleaseUnitTest :app:assembleRelease --no-daemon --max-workers=2 --stacktrace 2>&1 | tee build-attempt.log; then
+              exit 0
+            fi
+            if ! grep -q 'status code 429' build-attempt.log || [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt * 60))
+          done
+          exit 1
 
       - name: Inspect APK and calculate hash
         shell: bash
@@ -99,7 +109,7 @@ jobs:
             FrameXTV-para-TV-pt-BR.apk.sha256
 
       - name: Publish direct APK download
-        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true
+        if: (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish approved 2.0 beta')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,5 +119,5 @@ jobs:
           gh release create "$TAG" \
             "FrameXTV-para-TV-pt-BR.apk" \
             "FrameXTV-para-TV-pt-BR.apk.sha256" \
-            --title "FrameXTV para TV — Português do Brasil ($TAG)" \
+            --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta — Português do Brasil ($TAG)" \
             --notes "Biblioteca pessoal de vídeos autorizados com Media3, TMDB e códigos de link. Compatibilidade depende do servidor e do dispositivo. Assinatura de teste variável sem chave configurada. Não desative o Play Protect."
