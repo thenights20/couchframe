@@ -109,7 +109,8 @@ jobs:
             FrameXTV-para-TV-pt-BR.apk.sha256
 
       - name: Publish direct APK download
-        if: (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish approved 2.0 beta')
+        if: >-
+          (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: publish approved 2.0 beta')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
