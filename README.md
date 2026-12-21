@@ -1,4 +1,4 @@
-# FrameXTV para TV — biblioteca pessoal (2.0 beta3)
+# FrameXTV para TV — biblioteca pessoal (2.0 beta4)
 
 Aplicativo Android TV/Google TV para mídia autorizada pelo usuário. Preserva nome, ícone, banner, identificador de pacote e configuração de assinatura do projeto anterior; substitui o site incorporado por catálogo local nativo.
 
@@ -14,9 +14,17 @@ Aplicativo Android TV/Google TV para mídia autorizada pelo usuário. Preserva n
 - Atualizações: Configurações > Verificar atualização do APK. Confere a versão, pacote, SHA-256 e certificado do APK instalado antes de abrir o instalador Android. Requer uma chave permanente nos secrets do GitHub Actions para atualizar sem reinstalar. Um APK com assinatura diferente é sempre recusado.
 
 ## Validação
-Código, testes unitários de nomes e reconhecimento de mídia e workflow de build de teste. A release Beta 3 é publicada no branch de streaming somente após os testes, build e verificação de assinatura no workflow. Testar em TCL Android 12 física antes de considerar produção.
+Código, testes unitários de nomes e reconhecimento de mídia e workflow de build de teste. A release Beta 4 é publicada no branch de streaming somente após os testes, build e verificação de assinatura no workflow. Testar em TCL Android 12 física antes de considerar produção.
 O teste de acesso parcial do Transfer.it utiliza um arquivo MKV de 56,8 GB; não se realiza download integral. A reprodução no aparelho ainda depende de testes físicos e dos codecs suportados. Nenhuma credencial TMDB fornecida; teste real depende de token válido. Não há teste físico local.
 
 ## Créditos
 Base MIT: [martin6727/couchframe](https://github.com/martin6727/couchframe), veja LICENSE.
 Este produto usa a API TMDB, mas não é endossado nem certificado pelo TMDB. Metadados: https://www.themoviedb.org/. Não somos afiliados ao FrameXTV original.
+
+
+## Beta 4
+- Player TV com controles nativos, foco destacado, avanço de 10/30/60 s, tempo e buffer, atalhos de mídia, faixas disponíveis, tamanho de legenda, velocidade, seleção de episódios já cadastrados por SxxExx e reconexão limitada.
+- Tela inicial com destaque, continuar assistindo, favoritos e categorias.
+- BitTorrent experimental v1 (inclusive híbrido com hashes v1), magnet com trackers UDP/HTTPS, .torrent via seletor ou URL HTTPS. Somente trackers e peers públicos IPv4, TCP, sem DHT, PEX, uTP ou upload de peças. O endereço IP fica visível para participantes. Torrents privados/v2-only não suportados. A disponibilidade depende de peers que ofereçam metadados e peças a clientes sem upload.
+- O player solicita somente a peça necessária, valida SHA-1, mantém LRU de 48 MiB em RAM (nenhum vídeo em disco), com peças de até 8 MiB e buffer-alvo Media3 de 32 MiB. Seleção de arquivo; metadados são preservados, peças descartadas ao sair. Não garante reprodução 4K em redes/peers lentos.
+- Testes JVM usam torrent sintético e peer de loopback; nenhum conteúdo comercial é usado. Testes físicos da TV e de swarms públicos ficam pendentes.

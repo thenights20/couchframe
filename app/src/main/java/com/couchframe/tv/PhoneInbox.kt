@@ -36,14 +36,14 @@ class PhoneInbox(private val received: (String)->Unit) : NanoHTTPD(0) {
         if(session.uri!="/$token" || used.get() || System.currentTimeMillis()-started>120000)
             return reply(Response.Status.NOT_FOUND,"Sessão expirada")
         if(session.method==Method.GET) return reply(Response.Status.OK,
-            """<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FrameXTV</title><body style="background:#101014;color:white;font:18px sans-serif;padding:24px"><h1>FrameXTV</h1><form method="post"><label>Link HTTPS ou código Downloader<br><input name="link" required maxlength="4096" style="width:95%;padding:12px"></label><p><button style="padding:12px">Enviar à TV</button></p></form><p>O envio será confirmado na TV. Use somente arquivos autorizados; não envie links privados.</p></body></html>""")
+            """<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FrameXTV</title><body style="background:#101014;color:white;font:18px sans-serif;padding:24px"><h1>FrameXTV</h1><form method="post"><label>Link HTTPS, Magnet ou código Downloader<br><input name="link" required maxlength="4096" style="width:95%;padding:12px"></label><p><button style="padding:12px">Enviar à TV</button></p></form><p>O envio será confirmado na TV. Use somente arquivos autorizados; não envie links privados.</p></body></html>""")
         if(session.method!=Method.POST) return reply(Response.Status.METHOD_NOT_ALLOWED,"Método inválido")
         val length=session.headers["content-length"]?.toLongOrNull() ?: 0
         if(length !in 1L..16384L)return reply(Response.Status.BAD_REQUEST,"Tamanho inválido")
         try {
             session.parseBody(HashMap<String,String>())
             val value=session.parameters["link"]?.singleOrNull()?.trim().orEmpty()
-            if(value.length !in 3..4096 || runCatching { SourceResolver.normalize(value) }.isFailure)
+            if(value.length !in 3..4096 || runCatching { if(value.startsWith("magnet:",true))Magnet.parse(value) else SourceResolver.normalize(value) }.isFailure)
                 return reply(Response.Status.BAD_REQUEST,"Link inválido")
             if(!used.compareAndSet(false,true))return reply(Response.Status.NOT_FOUND,"Sessão encerrada")
             received(value)

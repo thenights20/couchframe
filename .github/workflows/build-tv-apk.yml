@@ -104,14 +104,14 @@ jobs:
       - name: Store test APK
         uses: actions/upload-artifact@v4
         with:
-          name: FrameXTV-2.0-beta3
+          name: FrameXTV-2.0-beta4
           path: |
             FrameXTV-para-TV-pt-BR.apk
             FrameXTV-para-TV-pt-BR.apk.sha256
 
       - name: Publish direct APK download
         if: >-
-          (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: streaming beta3')
+          (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: streaming beta4')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -123,5 +123,5 @@ jobs:
           gh release create "$TAG" \
             "FrameXTV-para-TV-pt-BR.apk" \
             "FrameXTV-para-TV-pt-BR.apk.sha256" \
-            --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta 3 — Português do Brasil ($TAG)" \
-            --notes "$(printf 'android-version-code: %s\n\nStreaming autorizado por intervalos, Transfer.it, Google Drive e detecção HTML5; atualização com verificação SHA-256 e assinatura. Compatibilidade depende do servidor e dispositivo. Sem chave permanente, atualizações entre assinaturas diferentes são bloqueadas. Não desative o Play Protect.' "$VERSION_CODE")"
+            --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta 4 — Português do Brasil ($TAG)" \
+            --notes "$(printf 'android-version-code: %s\n\nPlayer TV nativo, biblioteca renovada, streaming HTTPS e P2P experimental (BitTorrent v1 com trackers UDP/HTTPS, sem DHT); atualização com verificação SHA-256 e assinatura. Compatibilidade depende do servidor e dispositivo. Sem chave permanente, atualizações entre assinaturas diferentes são bloqueadas. Não desative o Play Protect.' "$VERSION_CODE")"

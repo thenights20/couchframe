@@ -41,14 +41,18 @@ class MainActivity : Activity() {
     private lateinit var catalog: Catalog
     private lateinit var root: FrameLayout
     private var player: ExoPlayer? = null
+    private var playback: TvPlayback? = null
+    private var torrent: TorrentStream? = null
+    private var pendingTorrentReplace: JSONObject? = null
+    private var retryCount=0
     private var active: JSONObject? = null
     private var browser: WebView? = null
     private var pairing: PhoneInbox? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     private var filter = "Todos"
-    private val bg = Color.rgb(9,9,11)
-    private val panel = Color.rgb(36,36,43)
+    private val bg = Color.rgb(9,11,18)
+    private val panel = Color.rgb(34,40,53)
     private val accent = Color.rgb(224,59,75)
     private val tick = object : Runnable {
         override fun run() {
@@ -76,8 +80,9 @@ class MainActivity : Activity() {
         this.text = text; isAllCaps = false; setTextColor(Color.WHITE); textSize = 15f
         isFocusable = true
         setPadding(dp(14),dp(8),dp(14),dp(8))
-        setBackgroundColor(panel)
-        setOnFocusChangeListener { _, focused -> setBackgroundColor(if (focused) accent else panel) }
+        fun style(focused:Boolean)=GradientDrawable().apply { cornerRadius=dp(10).toFloat();setColor(if(focused)accent else panel);if(focused)setStroke(dp(2),Color.WHITE) }
+        background=style(false)
+        setOnFocusChangeListener { _, focused -> background=style(focused) }
         setOnClickListener { action() }
         layoutParams = LinearLayout.LayoutParams(-2,-2).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
     }
@@ -97,14 +102,35 @@ class MainActivity : Activity() {
         val nav = row()
         nav.addView(label("FrameXTV",30f).apply { setTypeface(null,Typeface.BOLD); setTextColor(accent) },
             LinearLayout.LayoutParams(0,-2,1f))
+        nav.addView(button("Início") { filter="Todos";home() })
         nav.addView(button("+ Adicionar") { addMenu() })
         nav.addView(button("Categorias") { categories() })
         nav.addView(button("Buscar") { input("Buscar na biblioteca") { filter = "Busca: $it"; home() } })
         nav.addView(button("Configurações") { settings() })
         outer.addView(nav)
-        outer.addView(label(if (filter=="Todos") "Minha biblioteca" else filter,24f))
+        if(filter!="Todos")outer.addView(label(filter,24f))
         val scroll = ScrollView(this)
         val list = column()
+        if(filter=="Todos" && catalog.movies.isNotEmpty()){
+            val featured=catalog.movies.filter{it.optLong("position")>0}.maxByOrNull{it.optLong("watched")}?:catalog.movies.first()
+            val hero=FrameLayout(this)
+            val image=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP}
+            val backdrop=featured.optJSONObject("meta")?.optString("backdrop_path").orEmpty()
+            if(backdrop.startsWith("/"))image.load("https://image.tmdb.org/t/p/w780$backdrop"){size(780,439)}
+            hero.addView(image,FrameLayout.LayoutParams(-1,-1))
+            val shade=View(this).apply{background=GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,intArrayOf(0xff090b12.toInt(),0xc8090b12.toInt(),0x18090b12))}
+            hero.addView(shade,FrameLayout.LayoutParams(-1,-1))
+            val copy=column().apply{setPadding(dp(18),dp(10),dp(18),dp(12))}
+            copy.addView(label(movieTitle(featured),28f).apply{setTypeface(null,Typeface.BOLD);maxLines=2})
+            val summary=featured.optJSONObject("meta")?.optString("overview").orEmpty()
+            if(summary.isNotBlank())copy.addView(label(summary,15f).apply{maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END})
+            val buttons=row()
+            buttons.addView(button(if(featured.optLong("position")>0)"Continuar" else "Assistir"){play(featured)})
+            buttons.addView(button("Detalhes"){details(featured)})
+            copy.addView(buttons)
+            hero.addView(copy,FrameLayout.LayoutParams((resources.displayMetrics.widthPixels*0.61).toInt(),-2,Gravity.BOTTOM or Gravity.START))
+            list.addView(hero,LinearLayout.LayoutParams(-1,dp(208)))
+        }
         val movies = catalog.movies.filter { m -> when {
             filter == "Todos" -> true
             filter == "Favoritos" -> m.optBoolean("favorite")
@@ -123,7 +149,7 @@ class MainActivity : Activity() {
                 val card = column().apply {
                     isFocusable = true; isClickable = true; setBackgroundColor(panel)
                     setPadding(dp(5),dp(5),dp(5),dp(5))
-                    setOnFocusChangeListener { _, focus -> setBackgroundColor(if(focus) accent else panel) }
+                    setOnFocusChangeListener { _, focus -> background=GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(if(focus)0xff313949.toInt() else panel);if(focus)setStroke(dp(3),accent)} }
                     setOnClickListener { details(m) }
                     contentDescription = movieTitle(m)
                 }
@@ -131,7 +157,7 @@ class MainActivity : Activity() {
                 val path = m.optJSONObject("meta")?.optString("poster_path").orEmpty()
                 if (path.startsWith("/")) poster.load("https://image.tmdb.org/t/p/w342$path") { size(342,513) }
                 else poster.setImageResource(android.R.drawable.ic_media_play)
-                card.addView(poster,LinearLayout.LayoutParams(-1,dp(160)))
+                card.addView(poster,LinearLayout.LayoutParams(-1,dp(190)))
                 card.addView(label(movieTitle(m),14f).apply { maxLines = 2 })
                 val hgt = m.optInt("height")
                 val progress = m.optLong("position")
@@ -140,20 +166,21 @@ class MainActivity : Activity() {
                 if (progress > 0 && duration > 0) card.addView(ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
                     max=100; this.progress=(progress * 100 / duration).coerceIn(0,100).toInt()
                 })
-                r.addView(card,LinearLayout.LayoutParams(dp(116),dp(226)).apply { setMargins(dp(3),0,dp(7),0) })
+                r.addView(card,LinearLayout.LayoutParams(dp(140),dp(255)).apply { setMargins(dp(3),0,dp(7),0) })
             }
             h.addView(r); list.addView(h)
         }
         if (filter=="Todos") {
             shelf("Continuar assistindo",movies.filter { it.optLong("position") > 0 }.sortedByDescending { it.optLong("watched") }.take(15))
             shelf("Adicionados recentemente",movies.take(30))
+            shelf("Favoritos",movies.filter{it.optBoolean("favorite")})
             movies.drop(30).chunked(30).forEachIndexed { i, chunk -> shelf("Mais filmes • ${i+1}",chunk) }
             movies.flatMap(::genres).distinct().take(8).forEach { g -> shelf(g,movies.filter { g in genres(it) }.take(15)) }
         } else shelf(filter,movies)
         if (movies.isEmpty()) list.addView(label("Nenhum filme nesta categoria. Use + Adicionar para inserir um vídeo autorizado."))
         scroll.addView(list); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         outer.addView(label("Metadados: TMDB • Este produto usa a API TMDB, mas não é endossado nem certificado pelo TMDB.",11f))
-        screen(outer); nav.getChildAt(1).requestFocus()
+        screen(outer); if(catalog.movies.isEmpty())nav.getChildAt(2).requestFocus() else nav.getChildAt(1).requestFocus()
     }
     private fun categories() {
         val options = (listOf("Todos","Continuar assistindo","Favoritos","Histórico","4K") +
@@ -206,18 +233,26 @@ class MainActivity : Activity() {
             when(n) {
                 0 -> input("Token de leitura da API TMDB",secret=true) { catalog.token=it; Toast.makeText(this,"Configuração salva",Toast.LENGTH_SHORT).show() }
                 1 -> { File(cacheDir,"stream").deleteRecursively(); Toast.makeText(this,"Cache limpo",Toast.LENGTH_SHORT).show() }
-                2 -> error("FrameXTV 2.0 Beta 3 • Biblioteca de arquivos autorizados.\nTMDB: themoviedb.org\nStreaming sem cache de vídeo em disco; buffer em memória de aproximadamente 32 MB. Qualidade depende do arquivo e da TV.")
+                2 -> error("FrameXTV 2.0 Beta 4 • Biblioteca de arquivos autorizados.\nTMDB: themoviedb.org\nStreaming sem cache de vídeo em disco; buffer Media3 de aproximadamente 32 MB; cache P2P de até 48 MiB em RAM, sem vídeo em disco. Qualidade depende do arquivo e da TV.")
                 3 -> checkUpdate()
             }
         }.show()
     }
     private fun addMenu(replace: JSONObject? = null) {
-        AlertDialog.Builder(this).setTitle(if (replace == null) "Adicionar vídeo autorizado" else "Substituir link").setItems(arrayOf("Link HTTPS ou código Downloader","Enviar pelo celular (QR Code)")) { _, n ->
-            if(n==0) input("Link HTTPS ou código Downloader") { accept(it,replace) }
-            else phone { accept(it,replace) }
+        AlertDialog.Builder(this).setTitle(if (replace == null) "Adicionar vídeo autorizado" else "Substituir link").setItems(arrayOf("Link HTTPS, Magnet ou código Downloader","Enviar pelo celular (QR Code)","Abrir arquivo .torrent")) { _, n ->
+            when(n){
+                0->input("Link HTTPS, Magnet ou código Downloader"){accept(it,replace)}
+                1->phone{accept(it,replace)}
+                2->{pendingTorrentReplace=replace;runCatching{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),41)}.onFailure{error("Seletor de arquivos indisponível. Use um link .torrent.")}}
+            }
         }.show()
     }
     private fun accept(value: String, replace: JSONObject? = null) {
+        if(value.startsWith("magnet:",true)||value.substringBefore('?').endsWith(".torrent",true)){
+            AlertDialog.Builder(this).setTitle("Streaming P2P").setMessage("Somente conteúdo autorizado. A TV conecta aos trackers e peers do torrent, que poderão ver seu endereço IP. Este modo não envia peças do vídeo. Continuar?")
+                .setPositiveButton("Continuar"){_,_->work("Localizando arquivos do torrent…",{TorrentInput.fromLink(value)},{selectTorrent(it,value,replace)})}.setNegativeButton("Cancelar",null).show()
+            return
+        }
         val url = runCatching { SourceResolver.normalize(value) }.getOrElse { error(it.message.orEmpty()); return }
         if(TransferIt.handle(url)!=null){ selectTransfer(url,replace);return }
         work("Verificando arquivo…",{ SourceResolver.probe(url) },{ result ->
@@ -228,6 +263,39 @@ class MainActivity : Activity() {
                 else -> browse(url,replace)
             }
         }, { browse(url,replace) })
+    }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==41 && resultCode==RESULT_OK){
+            val uri=data?.data?:return
+            val replace=pendingTorrentReplace;pendingTorrentReplace=null
+            work("Lendo metadados .torrent…",{val raw=contentResolver.openInputStream(uri)?.use{TorrentInput.read(it)}?:throw java.io.IOException("Arquivo indisponível.");TorrentInput.fromFile(raw)},{selectTorrent(it,"",replace)})
+        }
+    }
+    private fun selectTorrent(pair:Pair<ByteArray,TorrentMeta>,origin:String,replace:JSONObject?){
+        val (raw,meta)=pair
+        val files=meta.files.filter{it.length>0&&SourceResolver.isVideo(null,it.name)}
+        if(files.isEmpty()){error("Nenhum vídeo compatível encontrado.");return}
+        if(meta.trackers.isEmpty()){error("Nenhum tracker UDP ou HTTPS disponível; DHT não está implementado.");return}
+        AlertDialog.Builder(this).setTitle("Escolha o vídeo autorizado (P2P)")
+            .setItems(files.map{it.name+" • "+String.format(java.util.Locale.ROOT,"%.2f GB",it.length/1e9)}.toTypedArray()){_,n->
+                val f=files[n]
+                AlertDialog.Builder(this).setMessage("Adicionar à biblioteca? Somente metadados serão salvos; o vídeo será lido por partes, sem upload de peças.")
+                    .setPositiveButton("Adicionar"){_,_->
+                        fun store(m:JSONObject){
+                            val dir=File(filesDir,"torrent-meta").apply{mkdirs()}
+                            val previous=m.optString("torrent_meta")
+                            val id=java.util.UUID.randomUUID().toString()
+                            File(dir,id).writeBytes(raw)
+                            m.put("torrent_meta",id).put("torrent_trackers",JSONArray(meta.trackers)).put("torrent_index",f.index)
+                                .put("source","torrent://$id").put("origin",origin).put("filename",f.name).put("mime","video/torrent").put("seekable",true)
+                            catalog.save()
+                            if(previous.matches(Regex("[a-f0-9-]{36}")))File(dir,previous).delete()
+                            details(m)
+                        }
+                        if(replace!=null)store(replace) else {val guess=MovieNames.guess(f.name);identify(guess.title,guess.year){metadata,title->store(catalog.add(SourceResolver.Result("torrent://pending",f.name,"video/torrent",true,true),origin,metadata,title))}}
+                    }.setNegativeButton("Cancelar",null).show()
+            }.setNegativeButton("Cancelar",null).show()
     }
     private fun selectTransfer(origin:String,replace:JSONObject?) {
         work("Localizando vídeos no Transfer.it…",{TransferIt.list(origin)},{ entries ->
@@ -334,6 +402,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(source.filename).setMessage("$notice\nAdicionar somente arquivos que você tem autorização para assistir?")
             .setPositiveButton("Confirmar") { _,_ ->
                 if (replace != null) {
+                    removeTorrentMeta(replace)
                     replace.put("source",source.url).put("origin",origin).put("filename",source.filename).put("mime",source.mime.orEmpty()).put("seekable",source.seekable)
                     catalog.save(); details(replace)
                 } else {
@@ -399,32 +468,51 @@ class MainActivity : Activity() {
             col.addView(button(p.optString("name")) { filter=p.optString("name"); home() })
             r.addView(col)
         }; actors.addView(r); content.addView(actors)
-        content.addView(button("Remover da biblioteca") { AlertDialog.Builder(this).setMessage("Remover filme e progresso?").setPositiveButton("Remover") { _,_->catalog.movies.remove(m);catalog.save();home() }.setNegativeButton("Cancelar",null).show() })
+        content.addView(button("Remover da biblioteca") { AlertDialog.Builder(this).setMessage("Remover filme e progresso?").setPositiveButton("Remover") { _,_->removeTorrentMeta(m);catalog.movies.remove(m);catalog.save();home() }.setNegativeButton("Cancelar",null).show() })
         content.addView(button("Voltar") { home() })
         scroll.addView(content);screen(scroll);actions.getChildAt(0).requestFocus()
     }
-    private fun play(m: JSONObject) {
+    private fun removeTorrentMeta(m:JSONObject){
+        val id=m.optString("torrent_meta")
+        if(id.matches(Regex("[a-f0-9-]{36}")))File(File(filesDir,"torrent-meta"),id).delete()
+        m.remove("torrent_meta");m.remove("torrent_index");m.remove("torrent_trackers")
+    }
+    private fun play(m: JSONObject, retry:Int=0) {
         releasePlayer()
+        retryCount=retry
+        if(m.optString("source").startsWith("torrent:")){
+            try {
+                val id=m.optString("torrent_meta");require(id.matches(Regex("[a-f0-9-]{36}")))
+                val a=m.optJSONArray("torrent_trackers")?:JSONArray()
+                val meta=TorrentMeta.parseInfo(File(File(filesDir,"torrent-meta"),id).readBytes(),(0 until a.length()).map{a.getString(it)})
+                torrent=TorrentStream(meta,meta.files.first{it.index==m.optInt("torrent_index")})
+            }catch(e:Exception){error("Metadados torrent indisponíveis: "+e.message);return}
+        }
         val manifest=SourceResolver.isManifest(m.optString("mime"),m.optString("filename"))
+        val session=torrent
         val factory: androidx.media3.datasource.DataSource.Factory =
-            if(manifest) DefaultHttpDataSource.Factory().setConnectTimeoutMs(10000).setReadTimeoutMs(20000)
+            if(session!=null) androidx.media3.datasource.DataSource.Factory { TorrentDataSource(session) }
+            else if(manifest) DefaultHttpDataSource.Factory().setConnectTimeoutMs(10000).setReadTimeoutMs(20000)
             else androidx.media3.datasource.DataSource.Factory { RangeDataSource() }
         val exo=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(factory))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000,45000,1500,3000).setTargetBufferBytes(32*1024*1024).setPrioritizeTimeOverSizeThresholds(false).build()).build()
         player=exo;active=m
-        val view=PlayerView(this).apply { player=exo; useController=true; controllerShowTimeoutMs=5000 }
-        val overlay=FrameLayout(this);overlay.addView(view,FrameLayout.LayoutParams(-1,-1));screen(overlay)
-        val tracks=button("Áudio / legendas") { trackMenu(exo) }
-        overlay.addView(tracks,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END))
+        val view=TvPlayback(this,exo,movieTitle(m),{releasePlayer();details(m)},{trackMenu(exo)},{qualityMenu(exo)},{episodeMenu(m)},{playerOptions(exo)}) {
+            torrent?.let{" • Seeders: ${it.seeders}  •  ${String.format(java.util.Locale.ROOT,"%.1f",it.speed/1048576.0)} MB/s"}.orEmpty()
+        }
+        playback=view;screen(view)
         exo.trackSelectionParameters=exo.trackSelectionParameters.buildUpon().setPreferredAudioLanguages("pt-BR","pt").setPreferredTextLanguages("pt-BR","pt").clearVideoSizeConstraints().build()
         exo.addListener(object:Player.Listener {
             override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) { if(size.height>0){m.put("height",size.height);catalog.save()} }
             override fun onPlayerError(e: PlaybackException) {
                 val pos=exo.currentPosition
+                if(retryCount<2 && e.errorCode in 2000..2004 && player===exo){
+                    retryCount++;view.keepVisible();ui.postDelayed({if(player===exo){exo.seekTo(pos);exo.prepare();exo.play()}},1500L*retryCount);return
+                }
                 persistPlayback();releasePlayer();home()
                 AlertDialog.Builder(this@MainActivity).setTitle("Não foi possível reproduzir").setMessage("O endereço pode ter expirado ou o formato não é compatível. Posição salva.")
                     .setPositiveButton("Tentar novamente"){_,_->m.put("position",pos);play(m)}
-                    .setNeutralButton("Abrir origem"){_,_->accept(m.optString("origin"),m)}
+                    .setNeutralButton("Trocar origem"){_,_->addMenu(m)}
                     .setNegativeButton("Voltar",null).show()
             }
             override fun onPlaybackStateChanged(state:Int) { if(state==Player.STATE_ENDED){m.put("position",0);catalog.save()} }
@@ -435,7 +523,33 @@ class MainActivity : Activity() {
             m.optString("mime").substringBefore(';') == "application/dash+xml" || m.optString("filename").endsWith(".mpd",true) -> item.setMimeType("application/dash+xml")
         }
         exo.setMediaItem(item.build());exo.seekTo(m.optLong("position"));exo.prepare();exo.playWhenReady=true
-        m.put("watched",System.currentTimeMillis());catalog.save();ui.postDelayed(tick,5000);view.requestFocus()
+        m.put("watched",System.currentTimeMillis());catalog.save();ui.postDelayed(tick,5000);view.focusPlay()
+    }
+    private fun qualityMenu(exo:ExoPlayer){
+        val groups=exo.currentTracks.groups.filter{it.type==androidx.media3.common.C.TRACK_TYPE_VIDEO}
+        val choices=mutableListOf<Pair<String,()->Unit>>()
+        choices.add("Automática / original" to {exo.trackSelectionParameters=exo.trackSelectionParameters.buildUpon().clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_VIDEO).clearVideoSizeConstraints().build()})
+        groups.forEach{g->for(i in 0 until g.length)if(g.isTrackSupported(i)){
+            val f=g.getTrackFormat(i)
+            choices.add("${f.width} × ${f.height} • ${if(f.bitrate>0)String.format(java.util.Locale.ROOT,"%.1f Mbps",f.bitrate/1e6) else "original"}" to {
+                exo.trackSelectionParameters=exo.trackSelectionParameters.buildUpon().clearVideoSizeConstraints().setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup,i)).build()
+            })
+        }}
+        AlertDialog.Builder(this).setTitle("Qualidades disponíveis na fonte").setItems(choices.map{it.first}.toTypedArray()){_,n->choices[n].second()}.show()
+    }
+    private fun episodeMenu(current:JSONObject){
+        val ep=PlaybackRules.episode(current.optString("filename"))
+        val matches=if(ep==null)emptyList()else catalog.movies.filter{PlaybackRules.episode(it.optString("filename"))?.first==ep.first}.sortedWith(compareBy({PlaybackRules.episode(it.optString("filename"))?.second?:0},{PlaybackRules.episode(it.optString("filename"))?.third?:0}))
+        if(matches.isEmpty()){error("Nenhum episódio relacionado na biblioteca.");return}
+        AlertDialog.Builder(this).setTitle("Episódios").setItems(matches.map{it.optString("filename")}.toTypedArray()){_,n->play(matches[n])}.show()
+    }
+    private fun playerOptions(exo:ExoPlayer){
+        AlertDialog.Builder(this).setTitle("Opções de reprodução").setItems(arrayOf("Tamanho das legendas","Velocidade","Reiniciar do começo","Reconectar")){_,n->when(n){
+            0->AlertDialog.Builder(this).setTitle("Legendas").setItems(arrayOf("Pequenas","Padrão","Grandes")){_,i->playback?.captions(listOf(0.8f,1f,1.3f)[i])}.show()
+            1->AlertDialog.Builder(this).setTitle("Velocidade").setItems(arrayOf("0,75×","1×","1,25×","1,5×")){_,i->exo.setPlaybackSpeed(listOf(0.75f,1f,1.25f,1.5f)[i])}.show()
+            2->exo.seekTo(0)
+            3->{exo.prepare();exo.play()}
+        }}.show()
     }
     private fun trackMenu(exo: ExoPlayer) {
         val opts=mutableListOf<Pair<String,()->Unit>>()
@@ -456,7 +570,7 @@ class MainActivity : Activity() {
         m.put("position",if(p.playbackState==Player.STATE_ENDED)0 else p.currentPosition.coerceAtLeast(0))
         if(p.duration>0)m.put("duration",p.duration);catalog.save()
     }
-    private fun releasePlayer() { persistPlayback(); ui.removeCallbacks(tick);val old=player;player=null;active=null;old?.release() }
+    private fun releasePlayer() { persistPlayback(); ui.removeCallbacks(tick);playback?.dispose();playback=null;torrent?.close();torrent=null;val old=player;player=null;active=null;old?.release() }
     private fun phone(done:(String)->Unit) {
         runCatching {
             var qrDialog: AlertDialog? = null
@@ -474,7 +588,7 @@ class MainActivity : Activity() {
             ui.postDelayed({if(pairing===inbox)dialog.dismiss()},120000)
         }.onFailure { pairing?.stop();pairing=null;error("Rede local indisponível.") }
     }
-    override fun onBackPressed() { when { player!=null->{releasePlayer();home()};browser!=null->closeBrowser();else->{filter="Todos";home()} } }
+    override fun onBackPressed() { when { player!=null->{if(playback?.hideOrExit()!=true){releasePlayer();home()}};browser!=null->closeBrowser();else->{filter="Todos";home()} } }
     override fun onStop() { super.onStop(); if(player!=null){releasePlayer();home()};pairing?.stop();pairing=null }
     override fun onDestroy() { releasePlayer();browser?.destroy();pairing?.stop();worker.shutdownNow();ui.removeCallbacksAndMessages(null);super.onDestroy() }
 }
