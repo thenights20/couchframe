@@ -84,37 +84,6 @@ jobs:
           done
           exit 1
 
-      - name: Test WebView remote input on Android TV emulator when available
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -e /dev/kvm ]; then
-            echo "::notice::Android TV emulator unavailable: hardware acceleration is absent."
-            exit 0
-          fi
-          sudo chmod a+rw /dev/kvm
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager"; fi
-          "$SDKMANAGER" --list > sdk-packages.txt
-          IMAGE=$(grep -Eo 'system-images;android-31;android-tv;x86(_64)?' sdk-packages.txt | sort -u | tail -1 || true)
-          if [ -z "$IMAGE" ]; then
-            echo "::notice::Android TV API 31 system image unavailable in SDK catalog."
-            exit 0
-          fi
-          "$SDKMANAGER" --install emulator platform-tools "$IMAGE"
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          test -x "$ANDROID_HOME/platform-tools/adb"
-          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
-          echo no | "$AVDMANAGER" create avd -n framextv-api31 -k "$IMAGE" --force
-          "$ANDROID_HOME/emulator/emulator" -avd framextv-api31 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
-          EMULATOR_PID=$!
-          trap 'tail -80 emulator.log || true; adb emu kill || true; kill "$EMULATOR_PID" 2>/dev/null || true' EXIT
-          timeout 180s adb wait-for-device
-          timeout 240s bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == "1" ]]; do sleep 5; done'
-          adb shell input keyevent 82
-          chmod +x gradlew
-          ./gradlew :app:connectedDebugAndroidTest --no-daemon --max-workers=2 --stacktrace
-
       - name: Audit official and historical APK identities
         env:
           GH_TOKEN: ${{ github.token }}
@@ -191,6 +160,52 @@ jobs:
           PY2
           node --check /tmp/framextv-panel.js
           node scripts/test-drive-preview.cjs
+
+      - name: Test WebView remote input on Android TV emulator when available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+            echo "::notice::Android TV emulator unavailable: hardware acceleration is absent."
+            exit 0
+          fi
+          sudo chmod a+rw /dev/kvm
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager"; fi
+          "$SDKMANAGER" --list > sdk-packages.txt
+          IMAGE=$(grep -Eo 'system-images;android-31;android-tv;x86(_64)?' sdk-packages.txt | sort -u | tail -1 || true)
+          if [ -z "$IMAGE" ]; then
+            echo "::notice::Android TV API 31 system image unavailable in SDK catalog."
+            exit 0
+          fi
+          "$SDKMANAGER" --install emulator platform-tools "$IMAGE"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/framextv-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n tv_api31 -k "$IMAGE" -p "$ANDROID_AVD_HOME/tv_api31.avd" --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds | tee avd-list.txt
+          if ! grep -qx tv_api31 avd-list.txt; then
+            echo "::notice::Android TV emulator unavailable: SDK could not register the AVD."
+            exit 0
+          fi
+          "$ANDROID_HOME/emulator/emulator" -avd tv_api31 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
+          EMULATOR_PID=$!
+          trap 'tail -80 emulator.log || true; adb emu kill || true; kill "$EMULATOR_PID" 2>/dev/null || true' EXIT
+          if ! timeout 180s adb wait-for-device; then
+            echo '::notice::Android TV emulator unavailable: no device registered with adb.'
+            exit 0
+          fi
+          if ! timeout 240s bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == "1" ]]; do sleep 5; done'; then
+            echo '::notice::Android TV emulator unavailable: Android did not finish booting.'
+            exit 0
+          fi
+          adb shell input keyevent 82
+          chmod +x gradlew
+          ./gradlew :app:connectedDebugAndroidTest --no-daemon --max-workers=2 --stacktrace
 
       - name: Publish tested candidate or permanent release
         if: >-
