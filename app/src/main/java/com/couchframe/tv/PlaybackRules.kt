@@ -1,5 +1,14 @@
 package com.couchframe.tv
 object PlaybackRules {
+    enum class Route { NATIVE, PROVIDER, UNAVAILABLE }
+    fun route(video:Boolean,partial:Boolean,drivePreview:Boolean):Route = when{
+        video&&partial->Route.NATIVE
+        drivePreview||!video->Route.PROVIDER
+        else->Route.UNAVAILABLE
+    }
+    fun onProbeFailure(drivePreview:Boolean,directCandidate:Boolean):Route =
+        if(drivePreview||!directCandidate)Route.PROVIDER else Route.UNAVAILABLE
+
     fun seek(position:Long,duration:Long,direction:Int,repeat:Int):Long {
         val seconds=when { repeat>=12 -> 60; repeat>=5 -> 30; else -> 10 }
         return (position+direction*seconds*1000L).coerceIn(0L,if(duration>0)duration else Long.MAX_VALUE)

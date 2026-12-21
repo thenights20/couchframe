@@ -22,6 +22,17 @@ object MediaLinks {
         val resource=q["resourcekey"]?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{1,200}"))}
         return "https://drive.google.com/uc?export=download&id=$id"+(resource?.let{"&resourcekey=$it"}?:"")
     }
+    /** Documented Drive preview path, with existing resource key only. */
+    fun drivePreview(value:String):String? {
+        val u=uri(value)?:return null
+        if(u.host.lowercase(Locale.ROOT) !in listOf("drive.google.com","drive.usercontent.google.com"))return null
+        val q=u.rawQuery.orEmpty().split('&').mapNotNull{val pair=it.split('=',limit=2);if(pair.size==2)pair[0] to pair[1] else null}.toMap()
+        val id=Regex("^/file/d/([A-Za-z0-9_-]+)(?:/.*)?$").matchEntire(u.path)?.groupValues?.get(1)
+            ?:if(u.path in listOf("/open","/uc","/download"))q["id"] else null
+        if(id==null||!id.matches(Regex("[A-Za-z0-9_-]{5,200}")))return null
+        val params=listOfNotNull(q["resourcekey"]?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{1,200}"))}?.let{"resourcekey=$it"},q["authuser"]?.takeIf{it.matches(Regex("[0-9]{1,3}"))}?.let{"authuser=$it"})
+        return "https://drive.google.com/file/d/$id/preview"+if(params.isEmpty())"" else "?"+params.joinToString("&")
+    }
     fun candidate(value:String,mime:String?=null):Boolean{
         val u=uri(value)?:return false
         val path=u.path.orEmpty().lowercase(Locale.ROOT)

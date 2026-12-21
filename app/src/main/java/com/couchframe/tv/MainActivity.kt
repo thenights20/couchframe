@@ -17,6 +17,7 @@ import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -82,6 +83,10 @@ class MainActivity : Activity() {
 
     private var active: JSONObject? = null
     private var browser: WebView? = null
+    private var browserMovie:JSONObject?=null
+    private var webFullscreen:View?=null
+    private var webFullscreenCallback:WebChromeClient.CustomViewCallback?=null
+    private var immersive=false
     private var pairing: PhoneInbox? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
@@ -121,7 +126,15 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
         layoutParams = LinearLayout.LayoutParams(-2,-2).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
     }
-    private fun screen(view: View) { currentHome=false;root.removeAllViews(); root.addView(view, FrameLayout.LayoutParams(-1,-1)) }
+    private fun screen(view: View, full:Boolean=false) {
+        currentHome=false;root.removeAllViews();root.addView(view, FrameLayout.LayoutParams(-1,-1))
+        immersive=full;applyImmersive()
+    }
+    @Suppress("DEPRECATION")
+    private fun applyImmersive(){
+        window.decorView.systemUiVisibility=if(immersive) View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE else 0
+    }
+    override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus)applyImmersive()}
     private fun arr(o: JSONObject?, key: String): List<JSONObject> {
         val a = o?.optJSONArray(key) ?: JSONArray()
         return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
@@ -357,22 +370,22 @@ class MainActivity : Activity() {
             }
         }.show()
     }
-    private fun accept(value: String, replace: JSONObject? = null) {
+    private fun accept(value: String, replace: JSONObject? = null, startNow:Boolean=false) {
         if(value.startsWith("magnet:",true)||value.substringBefore('?').endsWith(".torrent",true)){
             AlertDialog.Builder(this).setTitle("Streaming P2P").setMessage("Somente conteúdo autorizado. A TV conecta aos trackers e peers do torrent, que poderão ver seu endereço IP. Este modo não envia peças do vídeo. Continuar?")
-                .setPositiveButton("Continuar"){_,_->work("Localizando arquivos do torrent…",{TorrentInput.fromLink(value)},{selectTorrent(it,value,replace)})}.setNegativeButton("Cancelar",null).show()
+                .setPositiveButton("Continuar"){_,_->work("Localizando arquivos do torrent…",{TorrentInput.fromLink(value)},{selectTorrent(it,value,replace,startNow)})}.setNegativeButton("Cancelar",null).show()
             return
         }
         val url = runCatching { SourceResolver.normalize(value) }.getOrElse { error(it.message.orEmpty()); return }
-        if(TransferIt.handle(url)!=null){ selectTransfer(url,replace);return }
+        if(TransferIt.handle(url)!=null){ selectTransfer(url,replace,startNow);return }
         work("Verificando arquivo…",{ SourceResolver.probe(url) },{ result ->
-            when {
-                TransferIt.handle(result.url)!=null -> selectTransfer(result.url,replace)
-                result.video && result.seekable -> register(result,url,replace)
-                result.video -> error("Este servidor não permite streaming parcial. Nenhum arquivo foi baixado.")
-                else -> browse(url,replace)
+            if(TransferIt.handle(result.url)!=null){selectTransfer(result.url,replace,startNow);return@work}
+            when(PlaybackRules.route(result.video,result.seekable,MediaLinks.drivePreview(url)!=null)){
+                PlaybackRules.Route.NATIVE->register(result,url,replace,startNow)
+                PlaybackRules.Route.PROVIDER->browse(url,replace,startNow)
+                PlaybackRules.Route.UNAVAILABLE->error("Este servidor não permite streaming parcial. Nenhum arquivo foi baixado.")
             }
-        }, { browse(url,replace) })
+        }, { if(PlaybackRules.onProbeFailure(MediaLinks.drivePreview(url)!=null,MediaLinks.candidate(url))==PlaybackRules.Route.PROVIDER)browse(url,replace,startNow) else error("Fonte indisponível ou sem acesso parcial autorizado.") })
     }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
@@ -395,144 +408,157 @@ class MainActivity : Activity() {
             work("Lendo metadados .torrent…",{val raw=contentResolver.openInputStream(uri)?.use{TorrentInput.read(it)}?:throw java.io.IOException("Arquivo indisponível.");TorrentInput.fromFile(raw)},{selectTorrent(it,"",replace)})
         }
     }
-    private fun selectTorrent(pair:Pair<ByteArray,TorrentMeta>,origin:String,replace:JSONObject?){
+    private fun selectTorrent(pair:Pair<ByteArray,TorrentMeta>,origin:String,replace:JSONObject?,startNow:Boolean=false){
         val (raw,meta)=pair
         val files=meta.files.filter{it.length>0&&SourceResolver.isVideo(null,it.name)}
         if(files.isEmpty()){error("Nenhum vídeo compatível encontrado.");return}
         
-        AlertDialog.Builder(this).setTitle("Escolha o vídeo autorizado (P2P)")
-            .setItems(files.map{it.name+" • "+String.format(java.util.Locale.ROOT,"%.2f GB",it.length/1e9)}.toTypedArray()){_,n->
-                val f=files[n]
-                AlertDialog.Builder(this).setMessage("Adicionar à biblioteca? Somente metadados serão salvos; o vídeo será lido por partes, sem upload de peças.")
-                    .setPositiveButton("Adicionar"){_,_->
-                        fun store(m:JSONObject){
-                            val dir=File(filesDir,"torrent-meta").apply{mkdirs()}
-                            val previous=m.optString("torrent_meta")
-                            val id=java.util.UUID.randomUUID().toString()
-                            File(dir,id).writeBytes(raw)
-                            m.remove("cloud_pending");m.remove("technical");m.remove("height");m.put("torrent_meta",id).put("torrent_trackers",JSONArray(meta.trackers)).put("torrent_index",f.index)
-                                .put("source","torrent://$id").put("origin",origin).put("filename",f.name).put("mime","video/torrent").put("seekable",true)
-                            catalog.save()
-                            if(previous.matches(Regex("[a-f0-9-]{36}")))File(dir,previous).delete()
-                            details(m)
-                        }
-                        if(replace!=null)store(replace) else {val guess=MovieNames.guess(f.name);identify(guess.title,guess.year){metadata,title->store(catalog.add(SourceResolver.Result("torrent://pending",f.name,"video/torrent",true,true),origin,metadata,title))}}
-                    }.setNegativeButton("Cancelar",null).show()
-            }.setNegativeButton("Cancelar",null).show()
+        fun choose(n:Int){
+            val f=files[n]
+            fun store(m:JSONObject){
+                val dir=File(filesDir,"torrent-meta").apply{mkdirs()}
+                val previous=m.optString("torrent_meta")
+                val id=java.util.UUID.randomUUID().toString()
+                File(dir,id).writeBytes(raw)
+                m.remove("cloud_pending");m.remove("technical");m.remove("height");m.put("torrent_meta",id).put("torrent_trackers",JSONArray(meta.trackers)).put("torrent_index",f.index)
+                    .put("source","torrent://$id").put("origin",origin).put("filename",f.name).put("mime","video/torrent").put("seekable",true)
+                catalog.save()
+                if(previous.matches(Regex("[a-f0-9-]{36}")))File(dir,previous).delete()
+                if(startNow)play(m) else details(m)
+            }
+            fun save(){
+                if(replace!=null)store(replace) else {val guess=MovieNames.guess(f.name);identify(guess.title,guess.year){metadata,title->store(catalog.add(SourceResolver.Result("torrent://pending",f.name,"video/torrent",true,true),origin,metadata,title))}}
+            }
+            if(startNow&&replace!=null)save() else AlertDialog.Builder(this).setMessage("Adicionar à biblioteca? Somente metadados serão salvos; o vídeo será lido por partes, sem upload de peças.")
+                .setPositiveButton("Adicionar"){_,_->save()}.setNegativeButton("Cancelar",null).show()
+        }
+        if(startNow&&files.size==1)choose(0) else AlertDialog.Builder(this).setTitle("Escolha o vídeo autorizado (P2P)")
+            .setItems(files.map{it.name+" • "+String.format(java.util.Locale.ROOT,"%.2f GB",it.length/1e9)}.toTypedArray()){_,n->choose(n)}
+            .setNegativeButton("Cancelar",null).show()
     }
-    private fun selectTransfer(origin:String,replace:JSONObject?) {
+    private fun selectTransfer(origin:String,replace:JSONObject?,startNow:Boolean=false) {
         work("Localizando vídeos no Transfer.it…",{TransferIt.list(origin)},{ entries ->
             fun choose(entry:TransferIt.FileEntry){
                 work("Validando streaming por partes…",{SourceResolver.probe(entry.url,entry.name)},{ result ->
-                    if(result.video && result.seekable)register(result,origin,replace)
-                    else transferUnavailable(origin,replace)
-                },{transferUnavailable(origin,replace)})
+                    if(result.video && result.seekable)register(result,origin,replace,startNow)
+                    else transferUnavailable(origin,replace,startNow)
+                },{transferUnavailable(origin,replace,startNow)})
             }
             if(entries.size==1)choose(entries.first())
             else AlertDialog.Builder(this).setTitle("Escolha o vídeo para streaming")
                 .setItems(entries.map{"${it.name} • ${String.format(java.util.Locale.ROOT,"%.2f",it.size/1e9)} GB"}.toTypedArray()){_,n->choose(entries[n])}
                 .setNegativeButton("Cancelar",null).show()
-        },{transferUnavailable(origin,replace)})
+        },{transferUnavailable(origin,replace,startNow)})
     }
-    private fun transferUnavailable(origin:String,replace:JSONObject?) {
+    private fun transferUnavailable(origin:String,replace:JSONObject?,startNow:Boolean=false) {
         AlertDialog.Builder(this).setTitle("Streaming não confirmado")
             .setMessage("O Transfer.it não forneceu um endereço de vídeo com acesso parcial ou a transferência não está acessível. Nenhum vídeo foi baixado. Você pode localizar o arquivo individual no navegador; o FrameXTV só aceitará uma fonte de streaming válida.")
-            .setPositiveButton("Localizar no navegador"){_,_->browse(origin,replace)}
+            .setPositiveButton("Localizar no navegador"){_,_->browse(origin,replace,startNow)}
             .setNegativeButton("Voltar",null).show()
     }
-    private fun browse(origin: String, replace: JSONObject?) {
-
-        val box = column()
-        val nav = row()
-        val web = WebView(this)
-        browser=web
-        nav.addView(button("Voltar") { if(web.canGoBack()) web.goBack() else closeBrowser() })
-        
-        nav.addView(button("Fechar") { closeBrowser() })
-        box.addView(nav); box.addView(web,LinearLayout.LayoutParams(-1,0,1f))
+    private fun browse(origin:String, replace:JSONObject?,startNow:Boolean=false){
+        releasePlayer();destroyBrowser()
+        val web=WebView(this)
+        val provider=MediaLinks.drivePreview(origin)
+        val tried=mutableSetOf<String>()
+        var checking=false
+        var resumed=false
+        browser=web;browserMovie=replace
+        web.setBackgroundColor(Color.BLACK)
         web.settings.apply {
-            javaScriptEnabled = true; domStorageEnabled = true; allowFileAccess = false; allowContentAccess = false; cacheMode = WebSettings.LOAD_NO_CACHE
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW; javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
+            javaScriptEnabled=true;domStorageEnabled=true;allowFileAccess=false;allowContentAccess=false
+            cacheMode=WebSettings.LOAD_NO_CACHE;mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            javaScriptCanOpenWindowsAutomatically=false;setSupportMultipleWindows(false)
+            mediaPlaybackRequiresUserGesture=false
         }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
-        val capturing=java.util.concurrent.atomic.AtomicBoolean(false)
-        val detected=linkedSetOf<String>()
-        fun candidate(url:String,name:String="") {
-            if(!MediaLinks.https(url)||browser!==web||!capturing.compareAndSet(false,true))return
-            capture(url,name,origin,replace){capturing.set(false)}
-        }
-        fun scan(manual:Boolean) {
-            web.evaluateJavascript("""JSON.stringify(Array.from(document.querySelectorAll('video')).filter(v=>!v.mediaKeys && !v.srcObject).flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll('source')).map(s=>s.src)]).filter(u=>u&&u.startsWith('https://')))""") { result ->
-                if(browser!==web)return@evaluateJavascript
-                val urls=runCatching {
-                    val a=JSONArray(org.json.JSONTokener(result).nextValue() as String)
-                    (0 until a.length()).map{a.getString(it)}
-                }.getOrDefault(emptyList())
-                val choices=(urls+detected).filter{MediaLinks.https(it) && !Uri.parse(it).host.orEmpty().endsWith("googlevideo.com")}.distinct().take(30)
-                if(manual){
-                    if(choices.isEmpty())error("Nenhuma fonte HTML5 acessível encontrada. Clique em Play na página e tente novamente.")
-                    else if(choices.size==1)candidate(choices.first())
-                    else AlertDialog.Builder(this).setTitle("Escolha a fonte de vídeo")
-                        .setItems(choices.map{Uri.parse(it).host+" • "+Uri.parse(it).lastPathSegment.orEmpty().take(90)}.toTypedArray()){_,n->candidate(choices[n])}.setNegativeButton("Cancelar",null).show()
-                }
-            }
-        }
-        nav.addView(button("Capturar streaming"){scan(true)},1)
-        web.settings.mediaPlaybackRequiresUserGesture=true
-        web.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):android.webkit.WebResourceResponse? {
-                val url=request.url.toString()
-                val mime=request.requestHeaders.entries.firstOrNull{it.key.equals("Accept",true)}?.value?.substringBefore(',')
-                val media=MediaLinks.candidate(url,mime)||TransferIt.requestHeaders(url).isNotEmpty()
-                if(request.method=="GET" && media && MediaLinks.driveFile(url)==null){
-                    runOnUiThread {
-                        if(browser===web && detected.size<30)detected.add(url)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web,false)
+        fun attempt(url:String,name:String="",mime:String?=null){
+            if(browser!==web||checking||tried.size>=8||!MediaLinks.candidate(url,mime)||!tried.add(url))return
+            checking=true
+            worker.execute{
+                val source=runCatching{SourceResolver.probe(url,name)}.getOrNull()
+                ui.post{
+                    if(browser!==web)return@post
+                    checking=false
+                    if(source!=null&&source.video&&source.seekable){
+                        destroyBrowser()
+                        register(source,origin,replace,startNow)
                     }
-                    // Do not fetch an identified media payload in WebView; native player validates ranges.
-                    return android.webkit.WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(ByteArray(0)))
                 }
-                return null
             }
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val url=request.url.toString()
-                if(!MediaLinks.https(url))return true
-                if(request.hasGesture() && MediaLinks.candidate(url) && MediaLinks.driveFile(url)==null){
-                    candidate(url);return true
+        }
+        val poll=object:Runnable{
+            override fun run(){
+                if(browser!==web)return
+                if(provider==null){
+                    // Only visible, ordinary HTML5 video; no provider internals, cookies, blobs or DRM.
+                    web.evaluateJavascript("""(function(){const v=Array.from(document.querySelectorAll('video')).find(v=>v.getBoundingClientRect().width>100&&v.getBoundingClientRect().height>70);if(!v||v.mediaKeys||v.srcObject)return null;const u=v.currentSrc||v.src||'';if(!u.startsWith('https://'))return null;return JSON.stringify({url:u,position:v.currentTime,duration:Number.isFinite(v.duration)?v.duration:0,paused:v.paused,ended:v.ended});})()"""){raw->
+                        if(browser!==web)return@evaluateJavascript
+                        val obj=runCatching{JSONObject(org.json.JSONTokener(raw).nextValue() as String)}.getOrNull()?:return@evaluateJavascript
+                        val url=obj.optString("url");if(!MediaLinks.candidate(url))return@evaluateJavascript
+                        if(!resumed&&obj.optDouble("duration",0.0)>0){
+                            resumed=true
+                            val pos=replace?.optLong("position")?:0L
+                            val sec=pos/1000.0
+                            web.evaluateJavascript("(function(){const v=Array.from(document.querySelectorAll('video')).find(v=>(v.currentSrc||v.src)==="+JSONObject.quote(url)+");if(v&&!v.mediaKeys&&!v.srcObject){if("+sec+">0&&"+sec+"<v.duration)v.currentTime="+sec+";if(v.paused)v.play().catch(()=>{});}})()",null)
+                        }else if(resumed&&replace!=null&&!obj.optBoolean("paused")&&obj.optDouble("duration",0.0)>0){
+                            replace.put("position",if(obj.optBoolean("ended"))0L else (obj.optDouble("position",0.0)*1000).toLong())
+                            replace.put("duration",(obj.optDouble("duration")*1000).toLong());replace.put("watched",System.currentTimeMillis());catalog.save()
+                        }
+                        attempt(url)
+                    }
                 }
-                return false
+                ui.postDelayed(this,3000)
             }
-            override fun onPageFinished(view:WebView,url:String){super.onPageFinished(view,url);scan(false)}
         }
-        web.setDownloadListener { url, _, disposition, mime, _ ->
-            val name = android.webkit.URLUtil.guessFileName(url,disposition,mime)
-            if(MediaLinks.candidate(url,mime)||SourceResolver.isVideo(mime,name)||TransferIt.requestHeaders(url).isNotEmpty())candidate(url,name)
-            else error("O endereço não é uma fonte de vídeo identificável. Nenhum download foi iniciado.")
+        web.webViewClient=object:WebViewClient(){
+            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean{
+                // Leave standard HTTPS navigation and media requests to the provider.
+                return !MediaLinks.https(request.url.toString())
+            }
+            override fun onPageFinished(view:WebView,url:String){super.onPageFinished(view,url);if(browser===web){ui.removeCallbacks(poll);ui.post(poll)}}
         }
-        screen(box); web.loadUrl(origin); web.requestFocus()
+        web.webChromeClient=object:WebChromeClient(){
+            override fun onShowCustomView(view:View,callback:WebChromeClient.CustomViewCallback){
+                if(browser!==web||webFullscreen!=null){callback.onCustomViewHidden();return}
+                webFullscreen=view;webFullscreenCallback=callback
+                web.visibility=View.GONE;root.addView(view,FrameLayout.LayoutParams(-1,-1));view.requestFocus()
+            }
+            override fun onHideCustomView(){hideWebFullscreen()}
+        }
+        web.setDownloadListener { url,_,disposition,mime,_->
+            if(provider==null&&MediaLinks.candidate(url,mime))attempt(url,android.webkit.URLUtil.guessFileName(url,disposition,mime),mime)
+            else Toast.makeText(this,"O provedor não disponibilizou reprodução direta. Nenhum download foi iniciado.",Toast.LENGTH_LONG).show()
+        }
+        screen(web,true);web.loadUrl(provider?:origin);web.requestFocus()
+        if(startNow)Toast.makeText(this,"Player do provedor • controles e qualidade dependem da fonte. Voltar: sair.",Toast.LENGTH_LONG).show()
     }
-    private fun closeBrowser() { browser?.apply { stopLoading(); clearCache(true); (parent as? android.view.ViewGroup)?.removeView(this); destroy() }; browser=null; home() }
-    private fun capture(url: String, name: String, origin: String, replace: JSONObject?, finished:()->Unit = {}) {
-        work("Verificando streaming…",{ SourceResolver.probe(url,name) },{ result ->
-            finished()
-            if(result.video && result.seekable) { closeBrowser(); register(result,origin,replace) }
-            else error("O servidor não confirmou streaming parcial. ZIP, blob, login e arquivos protegidos não são suportados.")
-        },{finished();error("Não foi possível confirmar streaming parcial. Nenhum vídeo foi baixado.")})
+    private fun hideWebFullscreen(){
+        webFullscreen?.let{root.removeView(it)};webFullscreen=null
+        val cb=webFullscreenCallback;webFullscreenCallback=null;cb?.onCustomViewHidden()
+        browser?.visibility=View.VISIBLE;browser?.requestFocus()
     }
-    private fun register(source: SourceResolver.Result, origin: String, replace: JSONObject?) {
+    private fun destroyBrowser(){
+        val old=browser;browser=null;browserMovie=null
+        hideWebFullscreen()
+        old?.apply{onPause();stopLoading();(parent as? android.view.ViewGroup)?.removeView(this);destroy()}
+    }
+    private fun closeBrowser(){val movie=browserMovie;destroyBrowser();if(movie!=null)details(movie,false) else home()}
+    private fun register(source:SourceResolver.Result,origin:String,replace:JSONObject?,startNow:Boolean=false){
         if(!source.seekable){error("O servidor não permite streaming parcial.");return}
-        val notice = "Fonte compatível com streaming. Não será salvo um arquivo de vídeo."
-        AlertDialog.Builder(this).setTitle(source.filename).setMessage("$notice\nAdicionar somente arquivos que você tem autorização para assistir?")
-            .setPositiveButton("Confirmar") { _,_ ->
-                if (replace != null) {
-                    removeTorrentMeta(replace)
-                    replace.remove("cloud_pending");replace.remove("technical");replace.remove("height");replace.put("source",source.url).put("origin",origin).put("filename",source.filename).put("mime",source.mime.orEmpty()).put("seekable",source.seekable)
-                    catalog.save(); details(replace)
-                } else {
-                    val guess = MovieNames.guess(source.filename)
-                    identify(guess.title,guess.year) { meta,title -> details(catalog.add(source,origin,meta,title)) }
-                }
-            }.setNegativeButton("Cancelar",null).show()
+        fun save(){
+            if(replace!=null){
+                removeTorrentMeta(replace)
+                replace.remove("cloud_pending");replace.remove("technical");replace.remove("height");replace.put("source",source.url).put("origin",origin).put("filename",source.filename).put("mime",source.mime.orEmpty()).put("seekable",source.seekable)
+                catalog.save();if(startNow)play(replace) else details(replace)
+            }else{
+                val guess=MovieNames.guess(source.filename)
+                identify(guess.title,guess.year){meta,title->details(catalog.add(source,origin,meta,title))}
+            }
+        }
+        if(startNow&&replace!=null)save() else AlertDialog.Builder(this).setTitle(source.filename)
+            .setMessage("Fonte compatível com streaming. Adicionar somente arquivos que você tem autorização para assistir?")
+            .setPositiveButton("Confirmar"){_,_->save()}.setNegativeButton("Cancelar",null).show()
     }
     private fun identify(title: String, year: String?, done: (JSONObject?,String)->Unit) {
         if(catalog.token.isBlank()) { input("Título (TMDB ainda não configurado)",title) { done(null,it.ifBlank { title }) }; return }
@@ -609,7 +635,8 @@ class MainActivity : Activity() {
         m.remove("torrent_meta");m.remove("torrent_index");m.remove("torrent_trackers")
     }
     private fun play(m: JSONObject, retry:Int=0) {
-        if(m.optBoolean("cloud_pending")){accept(m.optString("origin"),m);return}
+        if(m.optBoolean("cloud_pending")){accept(m.optString("origin"),m,true);return}
+        destroyBrowser()
         releasePlayer()
         retryCount=retry
         if(m.optString("source").startsWith("torrent:")){
@@ -631,10 +658,10 @@ class MainActivity : Activity() {
         player=exo;active=m
         val view=TvPlayback(this,exo,movieTitle(m),{releasePlayer();details(m)},{trackMenu(exo)},{qualityMenu(exo)},{episodeMenu(m)},{playerOptions(exo)}) {
             val source=active?.optJSONObject("technical")
-            (if(source!=null)"Fonte: "+QualityInfo.label(source.optInt("width"),source.optInt("height")) else "Fonte: não verificada")+
+            (if(source!=null)"Máx. da fonte: "+QualityInfo.label(source.optInt("width"),source.optInt("height")) else "Fonte: não verificada")+
                 torrent?.let{" • Peers encontrados: ${it.peerCount} • Seeders tracker: ${it.seeders}  •  ${String.format(java.util.Locale.ROOT,"%.1f",it.speed/1048576.0)} MB/s"}.orEmpty()
         }
-        playback=view;screen(view)
+        playback=view;screen(view,true)
         exo.trackSelectionParameters=exo.trackSelectionParameters.buildUpon().setPreferredAudioLanguages("pt-BR","pt").setPreferredTextLanguages("pt-BR","pt").clearVideoSizeConstraints().setForceHighestSupportedBitrate(catalog.quality=="original").build()
         exo.addListener(object:Player.Listener {
             override fun onTracksChanged(tracks:androidx.media3.common.Tracks){
@@ -652,11 +679,14 @@ class MainActivity : Activity() {
                 }
             }
             override fun onPlayerError(e: PlaybackException) {
+                if(player!==exo)return
                 val pos=exo.currentPosition
                 if(retryCount<2 && e.errorCode in 2000..2004 && player===exo){
                     retryCount++;view.keepVisible();ui.postDelayed({if(player===exo){exo.seekTo(pos);exo.prepare();exo.play()}},1500L*retryCount);return
                 }
-                persistPlayback();releasePlayer();home()
+                persistPlayback();releasePlayer()
+                if(MediaLinks.drivePreview(m.optString("origin"))!=null){browse(m.optString("origin"),m,true);return}
+                home()
                 AlertDialog.Builder(this@MainActivity).setTitle("Não foi possível reproduzir").setMessage("O endereço pode ter expirado ou o formato não é compatível. Posição salva.")
                     .setPositiveButton("Tentar novamente"){_,_->m.put("position",pos);play(m)}
                     .setNeutralButton("Trocar origem"){_,_->addMenu(m)}
@@ -738,6 +768,6 @@ class MainActivity : Activity() {
     }
     override fun onBackPressed() { when { player!=null->{if(playback?.hideOrExit()!=true){releasePlayer();home()}};browser!=null->closeBrowser();else->{filter="Todos";home()} } }
     override fun onStart(){super.onStart();foreground=true;ui.removeCallbacks(auto);ui.post(auto)}
-    override fun onStop() { foreground=false;ui.removeCallbacks(auto);super.onStop(); if(player!=null){releasePlayer();home()};pairing?.stop();pairing=null;libraryPairDialog?.dismiss();libraryPairing?.stop();libraryPairing=null }
-    override fun onDestroy() { releasePlayer();browser?.destroy();pairing?.stop();libraryPairing?.stop();worker.shutdownNow();ui.removeCallbacksAndMessages(null);super.onDestroy() }
+    override fun onStop() { foreground=false;ui.removeCallbacks(auto);super.onStop(); if(player!=null){releasePlayer();home()};if(browser!=null){destroyBrowser();home()};pairing?.stop();pairing=null;libraryPairDialog?.dismiss();libraryPairing?.stop();libraryPairing=null }
+    override fun onDestroy() { releasePlayer();destroyBrowser();pairing?.stop();libraryPairing?.stop();worker.shutdownNow();ui.removeCallbacksAndMessages(null);super.onDestroy() }
 }
