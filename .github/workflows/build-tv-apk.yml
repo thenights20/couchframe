@@ -102,11 +102,13 @@ jobs:
             exit 0
           fi
           "$SDKMANAGER" --install emulator platform-tools "$IMAGE"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          test -x "$ANDROID_HOME/platform-tools/adb"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
           echo no | "$AVDMANAGER" create avd -n framextv-api31 -k "$IMAGE" --force
           "$ANDROID_HOME/emulator/emulator" -avd framextv-api31 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
           EMULATOR_PID=$!
-          trap 'adb emu kill || true; kill "$EMULATOR_PID" 2>/dev/null || true' EXIT
+          trap 'tail -80 emulator.log || true; adb emu kill || true; kill "$EMULATOR_PID" 2>/dev/null || true' EXIT
           timeout 180s adb wait-for-device
           timeout 240s bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == "1" ]]; do sleep 5; done'
           adb shell input keyevent 82
