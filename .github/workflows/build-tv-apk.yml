@@ -141,7 +141,7 @@ jobs:
       - name: Store test APK
         uses: actions/upload-artifact@v4
         with:
-          name: FrameXTV-2.0-beta5
+          name: FrameXTV-2.1.0-candidate
           path: |
             FrameXTV-para-TV-pt-BR.apk
             FrameXTV-para-TV-pt-BR.apk.sha256
@@ -161,12 +161,16 @@ jobs:
           node --check /tmp/framextv-panel.js
           node scripts/test-drive-preview.cjs
 
-      - name: Test WebView remote input on Android TV emulator when available
+      - name: Compile Android TV instrumentation tests
+        run: ./gradlew :app:assembleDebugAndroidTest --no-daemon --max-workers=2 --stacktrace
+
+      - name: Test UI and WebView remote input on Android TV emulator when available
         shell: bash
         run: |
           set -euo pipefail
           if [ ! -e /dev/kvm ]; then
             echo "::notice::Android TV emulator unavailable: hardware acceleration is absent."
+            echo "Android TV instrumentation: NOT EXECUTED (emulator unavailable)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           sudo chmod a+rw /dev/kvm
@@ -176,6 +180,7 @@ jobs:
           IMAGE=$(grep -Eo 'system-images;android-31;android-tv;x86(_64)?' sdk-packages.txt | sort -u | tail -1 || true)
           if [ -z "$IMAGE" ]; then
             echo "::notice::Android TV API 31 system image unavailable in SDK catalog."
+            echo "Android TV instrumentation: NOT EXECUTED (emulator unavailable)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           "$SDKMANAGER" --install emulator platform-tools "$IMAGE"
@@ -186,10 +191,15 @@ jobs:
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
+          adb kill-server || true
+          adb keygen "$ANDROID_USER_HOME/adbkey"
+          export ADB_VENDOR_KEYS="$ANDROID_USER_HOME/adbkey"
+          adb start-server
           echo no | "$AVDMANAGER" create avd -n tv_api31 -k "$IMAGE" -p "$ANDROID_AVD_HOME/tv_api31.avd" --force
           "$ANDROID_HOME/emulator/emulator" -list-avds | tee avd-list.txt
           if ! grep -qx tv_api31 avd-list.txt; then
             echo "::notice::Android TV emulator unavailable: SDK could not register the AVD."
+            echo "Android TV instrumentation: NOT EXECUTED (emulator unavailable)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           "$ANDROID_HOME/emulator/emulator" -avd tv_api31 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
@@ -197,15 +207,18 @@ jobs:
           trap 'tail -80 emulator.log || true; adb emu kill || true; kill "$EMULATOR_PID" 2>/dev/null || true' EXIT
           if ! timeout 180s adb wait-for-device; then
             echo '::notice::Android TV emulator unavailable: no device registered with adb.'
+            echo "Android TV instrumentation: NOT EXECUTED (emulator unavailable)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if ! timeout 240s bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == "1" ]]; do sleep 5; done'; then
             echo '::notice::Android TV emulator unavailable: Android did not finish booting.'
+            echo "Android TV instrumentation: NOT EXECUTED (emulator unavailable)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           adb shell input keyevent 82
           chmod +x gradlew
           ./gradlew :app:connectedDebugAndroidTest --no-daemon --max-workers=2 --stacktrace
+          echo "Android TV instrumentation: EXECUTED AND PASSED" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish tested candidate or permanent release
         if: >-
@@ -220,8 +233,8 @@ jobs:
           if [ "$PERSISTENT_SIGNING" = true ]; then
             TAG="v2.0.${GITHUB_RUN_NUMBER}-ptbr"
             gh release create "$TAG" "FrameXTV-para-TV-pt-BR.apk" "FrameXTV-para-TV-pt-BR.apk.sha256" web/FrameXTV-Painel.html \
-              --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta 5" \
-              --notes "$(printf 'android-version-code: %s\nandroid-certificate-sha256: %s\n\nBeta 5: descoberta de peers públicos validada, streaming parcial e links Google Drive convertidos para preview. APK exige mesma assinatura instalada.' "$VERSION_CODE" "$CERT_SHA256")"
+              --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.1.0" \
+              --notes "$(printf 'android-version-code: %s\nandroid-certificate-sha256: %s\n\n2.1.0: biblioteca reciclável, interface compacta, Media3 prioritário e preview Drive opcional. APK exige mesma assinatura instalada.' "$VERSION_CODE" "$CERT_SHA256")"
           else
             TAG="v2.0.${GITHUB_RUN_NUMBER}-beta5-test"
             cp FrameXTV-para-TV-pt-BR.apk FrameXTV-Beta5-CANDIDATO-NAO-INSTALE.apk

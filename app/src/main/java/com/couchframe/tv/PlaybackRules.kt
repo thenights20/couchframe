@@ -1,5 +1,13 @@
 package com.couchframe.tv
 object PlaybackRules {
+    enum class Launch { NATIVE, DRIVE_PREVIEW, WEB_PAGE, UNAVAILABLE }
+    /** Drive previews require explicit consent; known media without partial access never opens in a browser. */
+    fun launchRoute(video:Boolean?,partial:Boolean,drive:Boolean,directCandidate:Boolean):Launch = when {
+        video==true && partial -> Launch.NATIVE
+        drive -> Launch.DRIVE_PREVIEW
+        video==true || directCandidate -> Launch.UNAVAILABLE
+        else -> Launch.WEB_PAGE
+    }
     enum class Route { NATIVE, PROVIDER, UNAVAILABLE }
     fun route(video:Boolean,partial:Boolean,drivePreview:Boolean):Route = when{
         video&&partial->Route.NATIVE

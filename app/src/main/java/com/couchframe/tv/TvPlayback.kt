@@ -22,43 +22,43 @@ class TvPlayback(context:Context,private val exo:ExoPlayer,title:String,
     private val onExit:()->Unit,private val onTracks:()->Unit,private val onQuality:()->Unit,
     private val onEpisodes:()->Unit,private val onSettings:()->Unit,private val info:()->String):FrameLayout(context) {
     private val ui=Handler(Looper.getMainLooper())
-    private val controls=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(38),dp(34),dp(38),dp(24))
-        background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,0xcc16121c.toInt(),0xf5110d1b.toInt()))}
-    private val video=PlayerView(context).apply { player=exo;useController=false;isFocusable=false;descendantFocusability=FOCUS_BLOCK_DESCENDANTS }
+    private val controls=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(30),dp(20),dp(30),dp(16))
+        background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,0xc910131a.toInt(),0xf50b0d12.toInt()))}
+    private val video=PlayerView(context).apply { player=exo;useController=false;setShutterBackgroundColor(Color.BLACK);setKeepContentOnPlayerReset(false);isFocusable=false;descendantFocusability=FOCUS_BLOCK_DESCENDANTS }
     private val spinner=ProgressBar(context)
-    private val status=txt("",14f)
-    private val quality=txt("",14f)
+    private val status=txt("",12f).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
+    private val quality=txt("",12f).apply{maxLines=1}
     private val elapsed=txt("",15f)
-    private val timeline=SeekBar(context).apply{max=10000;isFocusable=true;progressTintList=android.content.res.ColorStateList.valueOf(0xffd475c8.toInt());thumbTintList=android.content.res.ColorStateList.valueOf(Color.WHITE)}
+    private val timeline=SeekBar(context).apply{max=10000;isFocusable=true;progressTintList=android.content.res.ColorStateList.valueOf(0xffbb91ee.toInt());thumbTintList=android.content.res.ColorStateList.valueOf(Color.WHITE)}
     private var scrubbing=false
     private val playPause=action("Ⅱ  Pausar"){toggle()}
-    private val actions=LinearLayout(context).apply{gravity=Gravity.CENTER;orientation=LinearLayout.HORIZONTAL}
-    private val options=LinearLayout(context).apply{gravity=Gravity.CENTER;orientation=LinearLayout.HORIZONTAL}
+    private val actions=LinearLayout(context).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;orientation=LinearLayout.HORIZONTAL}
+    private val options=LinearLayout(context).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;orientation=LinearLayout.HORIZONTAL}
     private var interceptedKey=-1
     private var shown=true
     private var released=false
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun txt(t:String,s:Float)=TextView(context).apply{text=t;textSize=s;setTextColor(Color.WHITE)}
     private fun action(t:String,f:()->Unit)=Button(context).apply{
-        id=View.generateViewId();text=t;isAllCaps=false;setTextColor(Color.WHITE);textSize=15f;minWidth=0;minimumWidth=0;minimumHeight=dp(44);isFocusable=true;maxLines=1
-        setPadding(dp(12),dp(3),dp(12),dp(3))
-        fun style(focused:Boolean)=GradientDrawable().apply{cornerRadius=dp(28).toFloat();setColor(if(focused)0xfff4e8f7.toInt() else 0x343e354f);if(focused)setStroke(dp(2),0xffdc74b9.toInt())}
+        id=View.generateViewId();text=t;isAllCaps=false;setTextColor(Color.WHITE);textSize=13f;minWidth=0;minimumWidth=0;minimumHeight=dp(44);isFocusable=true;maxLines=1
+        setPadding(dp(10),dp(3),dp(10),dp(3))
+        fun style(focused:Boolean)=GradientDrawable().apply{cornerRadius=dp(9).toFloat();setColor(if(focused)Color.WHITE else 0x34292f3b);if(focused)setStroke(dp(2),0xffbb91ee.toInt())}
         background=style(false)
-        setOnFocusChangeListener{_,focus->background=style(focus);setTextColor(if(focus)0xff20162c.toInt() else Color.WHITE);if(focus)keepVisible()}
+        setOnFocusChangeListener{_,focus->background=style(focus);setTextColor(if(focus)0xff0b0d12.toInt() else Color.WHITE);if(focus)keepVisible()}
         setOnClickListener{keepVisible();f()}
-        layoutParams=LinearLayout.LayoutParams(-2,dp(48)).apply{setMargins(dp(4),0,dp(4),0)}
+        layoutParams=LinearLayout.LayoutParams(-2,dp(43)).apply{setMargins(dp(2),0,dp(2),0)}
     }
     private val hide=Runnable{if(exo.isPlaying&&!scrubbing){controls.visibility=View.INVISIBLE;shown=false;requestFocus()}}
-    private val refresh=object:Runnable{override fun run(){if(released)return;update();ui.postDelayed(this,750)}}
+    private val refresh=object:Runnable{override fun run(){if(released)return;update();ui.postDelayed(this,1000)}}
     init {
         isFocusableInTouchMode=true;descendantFocusability=FOCUS_AFTER_DESCENDANTS
         addView(video,LayoutParams(-1,-1))
         addView(spinner,LayoutParams(dp(52),dp(52),Gravity.CENTER))
-        controls.addView(txt(title,30f).apply{setTypeface(null,Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END})
+        controls.addView(txt(title,24f).apply{setTypeface(null,Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END})
         val stats=LinearLayout(context).apply{gravity=Gravity.CENTER_VERTICAL}
         stats.addView(status,LinearLayout.LayoutParams(0,-2,1f));stats.addView(quality)
         controls.addView(stats)
-        timeline.id=View.generateViewId();controls.addView(timeline,LinearLayout.LayoutParams(-1,dp(44)))
+        timeline.id=View.generateViewId();controls.addView(timeline,LinearLayout.LayoutParams(-1,dp(34)))
         controls.addView(elapsed)
         val back=action("↶  10 s"){seek(-1,0)}
         val ahead=action("10 s  ↷"){seek(1,0)}

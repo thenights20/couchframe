@@ -15,10 +15,10 @@ import android.widget.FrameLayout
  * No DOM clicks, private media endpoints, accessibility service or injected credentials.
  * A real OK release sends a single paired touchscreen gesture at the visible cursor.
  */
-internal class ProviderRemote(private val host: FrameLayout, initialTarget: View) {
+internal class ProviderRemote(private val host: FrameLayout, initialTarget: View, initialPointerMode: Boolean = true) {
     private val state = RemotePointerState()
     private var target = initialTarget
-    private var pointerMode = true
+    private var pointerMode = initialPointerMode
     private val overlay = object : View(host.context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: Canvas) {
@@ -48,7 +48,7 @@ internal class ProviderRemote(private val host: FrameLayout, initialTarget: View
     init {
         host.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         focusTarget()
-        show()
+        if (pointerMode) show()
     }
 
     fun focusTarget() {
