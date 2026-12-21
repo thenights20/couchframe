@@ -28,6 +28,7 @@ class TorrentStream(val meta:TorrentMeta,val file:TorrentFile):Closeable {
     @Volatile private var done=false
     @Volatile var speed=0L;private set
     val seeders:Int get()=wire.peers.seeders
+    val peerCount:Int get()=wire.peers.addresses.size
     @Synchronized fun copy(position:Long,buffer:ByteArray,offset:Int,length:Int):Int {
         if(done)throw IOException("Torrent encerrado.")
         if(position>=file.length)return -1
@@ -36,8 +37,10 @@ class TorrentStream(val meta:TorrentMeta,val file:TorrentFile):Closeable {
             val now=System.nanoTime()
             val p=wire.piece(meta,index)
             speed=(p.size*1_000_000_000L/(System.nanoTime()-now).coerceAtLeast(1))
-            if(done)throw IOException("Torrent encerrado.")
-            cache.put(index,p);p
+            synchronized(cache){
+                if(done)throw IOException("Torrent encerrado.")
+                cache.put(index,p)
+            };p
         }
         val n=minOf(length,piece.size-start,(file.length-position).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         piece.copyInto(buffer,offset,start,start+n);return n

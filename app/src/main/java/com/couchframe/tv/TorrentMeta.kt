@@ -62,7 +62,7 @@ data class TorrentMeta(val hash:ByteArray,val pieceLength:Int,val hashes:ByteArr
             require(offset>0&&(offset-1)/length+1==hashes.size.toLong()/20)
             return TorrentMeta(sha1(raw),length.toInt(),hashes,files,offset,trackers.filter{validTracker(it)}.distinct().take(12))
         }
-        fun validTracker(s:String):Boolean=runCatching{val u=URI(s);u.scheme in listOf("https","udp")&&u.host!=null&&u.userInfo==null&&s.length<=1024}.getOrDefault(false)
+        fun validTracker(s:String):Boolean=runCatching{val u=URI(s);u.scheme?.lowercase(java.util.Locale.ROOT) in listOf("https","udp")&&u.host!=null&&u.userInfo==null&&u.fragment==null&&s.length<=1024&&(u.port==-1||u.port in 1..65535)&&( !u.scheme.equals("udp",true)||u.port in 1..65535)}.getOrDefault(false)
     }
 }
 data class Magnet(val hash:ByteArray,val trackers:List<String>) {
@@ -73,7 +73,7 @@ data class Magnet(val hash:ByteArray,val trackers:List<String>) {
             val xt=q.firstOrNull{it.first=="xt"&&it.second.startsWith("urn:btih:",true)}?.second?.substring(9)?:error("Magnet sem hash BitTorrent v1.")
             val hash=if(xt.matches(Regex("[a-fA-F0-9]{40}")))ByteArray(20){xt.substring(it*2,it*2+2).toInt(16).toByte()}
             else {require(xt.matches(Regex("[A-Za-z2-7]{32}")));val abc="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";val out=ByteArray(20);var bits=0;var v=0;var n=0;for(c in xt.uppercase(java.util.Locale.ROOT)){v=(v shl 5) or abc.indexOf(c);bits+=5;if(bits>=8){bits-=8;out[n++]=(v shr bits).toByte()}};out}
-            val trackers=q.filter{it.first=="tr"}.map{it.second}.filter(TorrentMeta::validTracker).distinct().take(12)
+            val trackers=q.filter{it.first.equals("tr",true)}.map{it.second.trim().replace("\\://","://")}.filter(TorrentMeta::validTracker).distinct().take(12)
             // Trackerless public magnets use bounded DHT discovery.
             return Magnet(hash,trackers)
         }

@@ -17,59 +17,80 @@ class TorrentWire(private val hash:ByteArray,private val trackers:List<String>,p
     @Volatile private var udp:DatagramSocket?=null
     @Volatile private var http:HttpURLConnection?=null
     @Volatile private var dht:DhtLookup?=null
+    internal var testDiscovery:((Boolean)->Peers)?=null
     private var trackerCursor=0
     @Volatile var peers=Peers(testPeers,0);private set
     private var lastAnnounce=if(testPeers.isEmpty())0L else System.currentTimeMillis()
     private fun alive(){require(!closed.get()){"Torrent encerrado."}}
-    private fun compact(b:ByteArray):List<InetSocketAddress> {
-        require(b.size%6==0)
-        return (0 until min(b.size,300*6) step 6).mapNotNull{i->
-            val ip=InetAddress.getByAddress(b.copyOfRange(i,i+4))
-            val port=(b[i+4].toInt() and 255)*256+(b[i+5].toInt() and 255)
-            if(port==0||ip.isAnyLocalAddress||ip.isMulticastAddress||ip.isLoopbackAddress||ip.isLinkLocalAddress||ip.isSiteLocalAddress)null else InetSocketAddress(ip,port)
-        }
+    private var routingHints=emptyList<InetSocketAddress>()
+    private val failedPeers=linkedMapOf<InetSocketAddress,Long>()
+    private fun failed(address:InetSocketAddress){
+        failedPeers.remove(address)
+        failedPeers[address]=System.nanoTime()+60_000_000_000L
+        while(failedPeers.size>160)failedPeers.remove(failedPeers.keys.first())
+    }
+    private fun choices(discovered:Peers,tried:Set<InetSocketAddress>):List<InetSocketAddress>{
+        val now=System.nanoTime()
+        failedPeers.entries.removeAll{it.value<=now}
+        val fresh=discovered.addresses.filter{it !in tried}
+        return fresh.sortedWith(compareBy<InetSocketAddress>{it in failedPeers}.thenBy{failedPeers[it]?:0L}).take(8)
     }
     private fun esc(a:ByteArray)=a.joinToString(""){"%%%02X".format(it.toInt() and 255)}
     private fun bounded(input:InputStream,max:Int):ByteArray {val out=ByteArrayOutputStream();val b=ByteArray(8192);while(true){alive();val n=input.read(b);if(n<0)break;require(out.size()+n<=max);out.write(b,0,n)};return out.toByteArray()}
     private fun https(tracker:String):Peers {
         val u=URL(tracker+(if(tracker.contains('?'))"&" else "?")+"info_hash="+esc(hash)+"&peer_id="+esc(peerId)+"&port=6881&uploaded=0&downloaded=0&left="+total+"&compact=1&numwant=50")
-        require(InetAddress.getAllByName(u.host).all{!it.isAnyLocalAddress&&!it.isLoopbackAddress&&!it.isSiteLocalAddress&&!it.isLinkLocalAddress&&!it.isMulticastAddress})
+        require(InetAddress.getAllByName(u.host).all{PublicPeers.allowed(it)})
         val c=u.openConnection() as HttpURLConnection;http=c
         try{alive();c.instanceFollowRedirects=false;c.connectTimeout=5000;c.readTimeout=6000;require(c.responseCode==200)
             val n=Bencode.parse(c.inputStream.use{bounded(it,262144)});require(n.get("failure reason")==null)
-            return Peers(compact(n.get("peers")?.bytes()?:byteArrayOf()),(n.get("complete")?.num()?:0).coerceIn(0,Int.MAX_VALUE.toLong()).toInt())
+            val v4=runCatching{PublicPeers.compact(n.get("peers")?.bytes()?:byteArrayOf())}.getOrDefault(emptyList())
+            val v6=runCatching{PublicPeers.compact(n.get("peers6")?.bytes()?:byteArrayOf(),16)}.getOrDefault(emptyList())
+            return Peers((v4+v6).distinct(),(n.get("complete")?.num()?:0).coerceIn(0,Int.MAX_VALUE.toLong()).toInt())
         }finally{c.disconnect();http=null}
     }
     private fun udp(tracker:String):Peers {
         val uri=URI(tracker);require(uri.port in 1..65535)
         val target=InetSocketAddress(uri.host,uri.port)
-        require(!target.isUnresolved&&!target.address.isAnyLocalAddress&&!target.address.isLoopbackAddress&&!target.address.isSiteLocalAddress&&!target.address.isLinkLocalAddress&&!target.address.isMulticastAddress)
+        require(!target.isUnresolved&&PublicPeers.allowed(target.address))
         val s=DatagramSocket();udp=s
-        try{s.connect(target);s.soTimeout=4000
+        try{s.connect(target);s.soTimeout=3000
             fun exchange(bytes:ByteArray,action:Int,tx:Int):ByteBuffer {alive();s.send(DatagramPacket(bytes,bytes.size));val response=ByteArray(4096);val packet=DatagramPacket(response,response.size);s.receive(packet);require(packet.length>=8);val b=ByteBuffer.wrap(response,0,packet.length);require(b.int==action&&b.int==tx);return b}
             var tx=random.nextInt()
             val connection=exchange(ByteBuffer.allocate(16).putLong(0x41727101980L).putInt(0).putInt(tx).array(),0,tx).long
             tx=random.nextInt()
             val b=ByteBuffer.allocate(98).putLong(connection).putInt(1).putInt(tx).put(hash).put(peerId).putLong(0).putLong(total).putLong(0).putInt(0).putInt(0).putInt(random.nextInt()).putInt(50).putShort(6881.toShort())
-            val reply=exchange(b.array(),1,tx);require(reply.remaining()>=12);reply.int;reply.int;val seeders=reply.int.coerceAtLeast(0);val list=ByteArray(reply.remaining());reply.get(list);return Peers(compact(list),seeders)
+            val reply=exchange(b.array(),1,tx);require(reply.remaining()>=12);reply.int;reply.int;val seeders=reply.int.coerceAtLeast(0);val list=ByteArray(reply.remaining());reply.get(list);return Peers(PublicPeers.compact(list,if(target.address is Inet6Address)16 else 4),seeders)
         }finally{s.close();udp=null}
     }
     fun discover(force:Boolean=false):Peers {
         alive()
+        testDiscovery?.let{peers=it(force);return peers}
+        if(testPeers.isNotEmpty())return Peers(testPeers,0)
         if(!force&&peers.addresses.isNotEmpty()&&System.currentTimeMillis()-lastAnnounce<120000)return peers
         var best=Peers(emptyList(),0)
-        val rotated=if(trackers.isEmpty())emptyList() else trackers.drop(trackerCursor%trackers.size)+trackers.take(trackerCursor%trackers.size)
-        for(t in rotated.take(6)){alive();trackerCursor++;val p=runCatching{if(t.startsWith("udp:"))udp(t) else https(t)}.getOrNull()?:continue
-            best=Peers((best.addresses+p.addresses).distinct().take(80),maxOf(best.seeders,p.seeders));if(best.addresses.size>=8)break}
-        if(best.addresses.size<4){
-            val lookup=DhtLookup(hash);dht=lookup
-            val extra=runCatching{lookup.use{it.query()}}.getOrDefault(emptyList());dht=null
+        // A failed playback round always refreshes DHT, even if a tracker reports many stale peers.
+        fun dhtPeers(){
+            alive()
+            val lookup=DhtLookup(hash,routingHints);dht=lookup
+            val extra=try{runCatching{lookup.use{it.query()}}.getOrDefault(emptyList())}finally{dht=null}
+            routingHints=(lookup.responsiveNodes+routingHints).distinct().take(8)
             best=Peers((best.addresses+extra).distinct().take(80),best.seeders)
         }
-        if(best.addresses.isNotEmpty()){peers=best;lastAnnounce=System.currentTimeMillis()}
-        require(peers.addresses.isNotEmpty()){"Nenhum peer disponível nos trackers compatíveis."};return peers
+        if(force||trackers.isEmpty())dhtPeers()
+        val rotated=if(trackers.isEmpty())emptyList() else trackers.drop(trackerCursor%trackers.size)+trackers.take(trackerCursor%trackers.size)
+        for(t in if(best.addresses.size>=8)emptyList() else rotated.take(4)){
+            alive();trackerCursor++
+            val p=runCatching{if(t.startsWith("udp:",true))udp(t) else https(t)}.getOrNull()?:continue
+            best=Peers((best.addresses+p.addresses).distinct().take(80),maxOf(best.seeders,p.seeders))
+            if(best.addresses.size>=8)break
+        }
+        if(!force&&trackers.isNotEmpty()&&best.addresses.size<8)dhtPeers()
+        alive()
+        peers=Peers((best.addresses+peers.addresses).distinct().take(80),best.seeders)
+        lastAnnounce=System.currentTimeMillis()
+        return peers
     }
-    private inner class Peer(address:InetSocketAddress):Closeable {
+    private inner class Peer(val address:InetSocketAddress):Closeable {
         private val s=Socket()
         private val input:DataInputStream
         private val output:DataOutputStream
@@ -97,8 +118,7 @@ class TorrentWire(private val hash:ByteArray,private val trackers:List<String>,p
         }
         override fun close(){s.close();if(socket===s)socket=null}
     }
-    fun metadata():ByteArray {
-        for(addr in discover().addresses.take(10)){alive();val result=runCatching{
+    private fun metadataFrom(addr:InetSocketAddress):ByteArray =
             Peer(addr).use{p->
                 require(p.extensions);p.send(20,byteArrayOf(0)+"d1:md11:ut_metadatai1eee".toByteArray())
                 var id=0;var size=0
@@ -117,8 +137,17 @@ class TorrentWire(private val hash:ByteArray,private val trackers:List<String>,p
                 }
                 require(TorrentMeta.sha1(all).contentEquals(hash));all
             }
-        }.getOrNull();if(result!=null)return result}
-        error("Nenhum peer ofereceu metadados Magnet verificáveis.")
+    fun metadata():ByteArray {
+        val tried=mutableSetOf<InetSocketAddress>()
+        repeat(2){round->
+            for(addr in choices(discover(round>0),tried)){
+                alive();tried.add(addr)
+                val result=runCatching{metadataFrom(addr)}.getOrNull()
+                if(result!=null){failedPeers.remove(addr);return result}
+                failed(addr)
+            }
+        }
+        error(if(tried.isEmpty())"Nenhum peer público encontrado por trackers/DHT." else "Peers encontrados, mas nenhum forneceu metadados Magnet verificáveis.")
     }
     private var current:Peer?=null
     private fun getPiece(p:Peer,index:Int,size:Int):ByteArray {
@@ -142,14 +171,26 @@ class TorrentWire(private val hash:ByteArray,private val trackers:List<String>,p
         return result
     }
     fun piece(meta:TorrentMeta,index:Int):ByteArray {
-        alive();val previous=current
-        if(previous!=null){val data=runCatching{getPiece(previous,index,meta.pieceSize(index)).also{require(meta.verify(index,it))}}.getOrNull();if(data!=null)return data;runCatching{previous.close()};current=null}
-        for(addr in discover().addresses.take(10)){alive();val p=runCatching{Peer(addr)}.getOrNull()?:continue
-            val data=runCatching{getPiece(p,index,meta.pieceSize(index)).also{require(meta.verify(index,it))}}.getOrNull()
-            if(data!=null){current=p;return data};runCatching{p.close()}
+        alive()
+        val tried=mutableSetOf<InetSocketAddress>()
+        val previous=current
+        if(previous!=null){
+            tried.add(previous.address)
+            val data=runCatching{getPiece(previous,index,meta.pieceSize(index)).also{require(meta.verify(index,it))}}.getOrNull()
+            if(data!=null)return data
+            failed(previous.address);runCatching{previous.close()};current=null
         }
-        runCatching{discover(true)}
-        error("Trecho indisponível ou corrompido. Conexões atualizadas; tente novamente.")
+        repeat(2){round->
+            for(addr in choices(discover(round>0),tried)){
+                alive();tried.add(addr)
+                val p=runCatching{Peer(addr)}.getOrNull()
+                if(p==null){failed(addr);continue}
+                val data=runCatching{getPiece(p,index,meta.pieceSize(index)).also{require(meta.verify(index,it))}}.getOrNull()
+                if(data!=null){failedPeers.remove(addr);current=p;return data}
+                failed(addr);runCatching{p.close()}
+            }
+        }
+        error(if(tried.isEmpty())"Nenhum peer público encontrado por trackers/DHT." else "Trecho indisponível nos peers encontrados, mesmo após atualizar as conexões.")
     }
     override fun close(){closed.set(true);runCatching{socket?.close()};runCatching{udp?.close()};http?.disconnect();dht?.close()}
 }

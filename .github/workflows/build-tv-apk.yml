@@ -84,6 +84,25 @@ jobs:
           done
           exit 1
 
+      - name: Verify licensed public torrent streaming (DHT, metadata, partial video)
+        env:
+          FRAMEXTV_LIVE_TEST: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ffmpeg
+          timeout 480s ./gradlew :app:testReleaseUnitTest --tests com.couchframe.tv.PublicTorrentLiveTest --no-daemon --max-workers=2 --info
+          python - <<'PY'
+          import pathlib
+          import xml.etree.ElementTree as ET
+          files = list(pathlib.Path('app/build/test-results/testReleaseUnitTest').glob('*PublicTorrentLiveTest.xml'))
+          assert len(files) == 1, 'Missing live test results'
+          root = ET.parse(files[0]).getroot()
+          print(ET.tostring(root.find('system-out'), encoding='unicode'))
+          assert int(root.get('tests', '0')) == 1
+          assert all(int(root.get(k, '0')) == 0 for k in ('failures', 'errors', 'skipped')), 'Public streaming validation failed'
+          PY
+
       - name: Inspect APK and calculate hash
         shell: bash
         env:

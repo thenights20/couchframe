@@ -594,7 +594,7 @@ class MainActivity : Activity() {
         val view=TvPlayback(this,exo,movieTitle(m),{releasePlayer();details(m)},{trackMenu(exo)},{qualityMenu(exo)},{episodeMenu(m)},{playerOptions(exo)}) {
             val source=active?.optJSONObject("technical")
             (if(source!=null)"Fonte: "+QualityInfo.label(source.optInt("width"),source.optInt("height")) else "Fonte: não verificada")+
-                torrent?.let{" • Seeders tracker: ${it.seeders}  •  ${String.format(java.util.Locale.ROOT,"%.1f",it.speed/1048576.0)} MB/s"}.orEmpty()
+                torrent?.let{" • Peers encontrados: ${it.peerCount} • Seeders tracker: ${it.seeders}  •  ${String.format(java.util.Locale.ROOT,"%.1f",it.speed/1048576.0)} MB/s"}.orEmpty()
         }
         playback=view;screen(view)
         exo.trackSelectionParameters=exo.trackSelectionParameters.buildUpon().setPreferredAudioLanguages("pt-BR","pt").setPreferredTextLanguages("pt-BR","pt").clearVideoSizeConstraints().setForceHighestSupportedBitrate(catalog.quality=="original").build()
