@@ -84,6 +84,11 @@ jobs:
           done
           exit 1
 
+      - name: Audit official and historical APK identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/audit-update-signing.py
+
       - name: Verify licensed public torrent streaming (DHT, metadata, partial video)
         env:
           FRAMEXTV_LIVE_TEST: '1'

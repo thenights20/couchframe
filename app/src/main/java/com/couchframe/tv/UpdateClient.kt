@@ -21,11 +21,18 @@ object UpdateClient {
     @Suppress("DEPRECATION")
     private fun code(info:PackageInfo)=if(Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong()
     @Suppress("DEPRECATION")
-    private fun flags()=if(Build.VERSION.SDK_INT>=28)PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    private fun flags()=PackageManager.GET_SIGNATURES or
+        (if(Build.VERSION.SDK_INT>=28)PackageManager.GET_SIGNING_CERTIFICATES else 0)
     @Suppress("DEPRECATION")
     private fun signatures(info:PackageInfo):Set<String> {
-        val certs=if(Build.VERSION.SDK_INT>=28)info.signingInfo?.apkContentsSigners else info.signatures
-        return certs.orEmpty().map{sha(it.toByteArray())}.toSet()
+        val modern=if(Build.VERSION.SDK_INT>=28)info.signingInfo?.apkContentsSigners.orEmpty().map{sha(it.toByteArray())}.toSet() else emptySet()
+        val legacy=info.signatures.orEmpty().map{sha(it.toByteArray())}.toSet()
+        return UpdateTrust.certificateSet(modern,legacy)
+    }
+    fun installedSummary(context:Context):String {
+        val info=context.packageManager.getPackageInfo(context.packageName,flags())
+        val cert=signatures(info).joinToString(", ") { it.take(16) }.ifBlank{"indisponível"}
+        return "Versão: ${info.versionName} (código ${code(info)})\nCertificado SHA-256 (prefixo): $cert"
     }
     private fun connect(input:String,api:Boolean,etag:String=""):HttpURLConnection {
         var current=input
@@ -52,8 +59,11 @@ object UpdateClient {
         }
         error("Redirecionamentos em excesso.")
     }
-    @Synchronized fun latest(context:Context):Release? {
-        val installed=code(context.packageManager.getPackageInfo(context.packageName,0))
+    @Synchronized fun latest(context:Context,explainMismatch:Boolean=false):Release? {
+        val installedInfo=context.packageManager.getPackageInfo(context.packageName,flags())
+        val installed=code(installedInfo)
+        val trusted=signatures(installedInfo)
+        require(trusted.isNotEmpty()){"Android não retornou o certificado do FrameXTV instalado."}
         val prefs=context.getSharedPreferences("updates_v5",Context.MODE_PRIVATE)
         val c=connect("https://api.github.com/repos/$repo/releases?per_page=15",true,prefs.getString("etag","").orEmpty())
         val releases=try{
@@ -65,14 +75,14 @@ object UpdateClient {
             JSONArray(body)
         }finally{c.disconnect()}
         val result=mutableListOf<Release>()
+        var incompatible=false
         for(i in 0 until releases.length()){
             val r=releases.getJSONObject(i)
             val tag=r.optString("tag_name")
-            if(r.optBoolean("draft")||!tag.matches(Regex("v2\\.0\\.[0-9]+-ptbr")))continue
+            if(r.optBoolean("draft")||!UpdateTrust.officialTag(tag))continue
             val version=Regex("(?m)^android-version-code: ([0-9]+)\\s*$").find(r.optString("body"))?.groupValues?.get(1)?.toLongOrNull()?:continue
-            if(version<=installed)continue
+            if(!UpdateTrust.isNewer(version,installed))continue
             val cert=Regex("(?m)^android-certificate-sha256: ([a-fA-F0-9]{64})\\s*$").find(r.optString("body"))?.groupValues?.get(1)?.lowercase()?:continue
-            if(cert !in signatures(context.packageManager.getPackageInfo(context.packageName,flags())))continue
             val a=r.optJSONArray("assets")?:continue
             for(j in 0 until a.length()){
                 val item=a.getJSONObject(j)
@@ -80,10 +90,16 @@ object UpdateClient {
                 val hash=item.optString("digest").removePrefix("sha256:")
                 val url=item.optString("browser_download_url")
                 if(item.optString("name")==assetName && url=="https://github.com/$repo/releases/download/$tag/$assetName" &&
-                    size in 1..maxApk && hash.matches(Regex("[a-fA-F0-9]{64}")))result.add(Release(tag,version,url,size,hash.lowercase(),cert))
+                    size in 1..maxApk && hash.matches(Regex("[a-fA-F0-9]{64}"))){
+                    if(UpdateTrust.compatible(trusted,cert))result.add(Release(tag,version,url,size,hash.lowercase(),cert))
+                    else incompatible=true
+                }
             }
         }
-        return result.maxByOrNull{it.version}
+        val selected=result.maxByOrNull{it.version}
+        if(selected==null&&incompatible&&explainMismatch)
+            error("Há uma versão mais nova, mas o certificado da publicação não corresponde ao instalado. Não desinstale o app; confira Sobre e faça backup.")
+        return selected
     }
     private fun java.io.InputStream.readNBytesCompat(limit:Int):ByteArray {
         val out=java.io.ByteArrayOutputStream()
@@ -91,8 +107,10 @@ object UpdateClient {
         while(true){val n=read(buffer);if(n<0)break;require(out.size()+n<=limit){"Resposta muito grande."};out.write(buffer,0,n)}
         return out.toByteArray()
     }
-    fun download(context:Context,r:Release):File {
-        require(r.certificate in signatures(context.packageManager.getPackageInfo(context.packageName,flags()))){"Certificado não corresponde ao instalado."}
+    @Synchronized fun download(context:Context,r:Release):File {
+        val before=context.packageManager.getPackageInfo(context.packageName,flags())
+        require(UpdateTrust.officialTag(r.tag)&&UpdateTrust.isNewer(r.version,code(before))){"A atualização não é mais recente ou não é uma publicação oficial."}
+        require(UpdateTrust.compatible(signatures(before),r.certificate)){"Certificado da publicação não corresponde ao instalado."}
         val dir=File(context.cacheDir,"updates").apply{mkdirs()}
         val file=File(dir,"FrameXTV-update.apk")
         file.delete()
@@ -111,8 +129,7 @@ object UpdateClient {
             val installed=pm.getPackageInfo(context.packageName,flags())
             val candidate=pm.getPackageArchiveInfo(file.absolutePath,flags())?:error("APK inválido.")
             require(candidate.packageName==context.packageName && code(candidate)==r.version && code(candidate)>code(installed)){"Pacote ou versão incompatível."}
-            val trusted=signatures(installed)
-            require(trusted.isNotEmpty() && signatures(candidate)==trusted){"Assinatura diferente da versão instalada. Atualização bloqueada para sua segurança."}
+            UpdateTrust.verify(signatures(installed),signatures(candidate),r.certificate)
             return file
         }catch(e:Exception){file.delete();throw e}
     }

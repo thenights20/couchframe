@@ -247,7 +247,7 @@ class MainActivity : Activity() {
         }
     }
     private fun checkUpdate() {
-        work("Consultando GitHub Releases…",{UpdateClient.latest(this)},{ release ->
+        work("Consultando GitHub Releases…",{UpdateClient.latest(this,true)},{ release ->
             if(release==null)error("Nenhuma atualização compatível encontrada.")
             else AlertDialog.Builder(this).setTitle("Nova versão: "+release.tag)
                 .setMessage("Baixar e verificar o APK oficial? O Android solicitará confirmação para instalar. Nenhum vídeo será baixado.")
@@ -271,7 +271,7 @@ class MainActivity : Activity() {
                     work("Validando token TMDB…",{Tmdb(token).search("Big Buck Bunny",null);token},{catalog.token=it;Toast.makeText(this,"Token protegido e salvo",Toast.LENGTH_SHORT).show()})
                 }
                 1 -> { File(cacheDir,"stream").deleteRecursively(); Toast.makeText(this,"Cache limpo",Toast.LENGTH_SHORT).show() }
-                2 -> error("FrameXTV 2.0 Beta 5 • Biblioteca de arquivos autorizados.\nTMDB: themoviedb.org\nStreaming sem cache de vídeo em disco; buffer Media3 de aproximadamente 32 MB; cache P2P de até 48 MiB em RAM, sem vídeo em disco. Qualidade depende do arquivo e da TV.")
+                2 -> error("FrameXTV • Biblioteca de arquivos autorizados.\n"+runCatching{UpdateClient.installedSummary(this)}.getOrDefault("Versão/certificado indisponível.")+"\nTMDB: themoviedb.org\nStreaming sem cache de vídeo em disco; buffer Media3 de aproximadamente 32 MB; cache P2P de até 48 MiB em RAM, sem vídeo em disco. Qualidade depende do arquivo e da TV.")
                 3 -> checkUpdate()
                 4 -> configureCloud()
                 5 -> syncCloud()
