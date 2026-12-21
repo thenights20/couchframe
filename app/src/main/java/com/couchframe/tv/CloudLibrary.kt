@@ -16,7 +16,7 @@ class CloudLibrary(private val repo:String,private val token:String){
             return JSONObject(String(c.inputStream.use{bounded(it,1024*1024)},Charsets.UTF_8))
         }finally{c.disconnect()}
     }
-    data class Entry(val id:String,val title:String,val url:String,val tmdbId:Int,val tv:Boolean)
+    data class Entry(val id:String,val title:String,val url:String,val tmdbId:Int,val tv:Boolean,val year:String="",val poster:String="",val overview:String="",val genres:List<String> = emptyList())
     fun read():List<Entry>{
         require(get("").optBoolean("private")){"O repositório da biblioteca precisa ser privado."}
         val obj=get("/contents/framextv-library.json")
@@ -29,10 +29,12 @@ class CloudLibrary(private val repo:String,private val token:String){
             val id=it.getString("id");require(id.matches(Regex("[a-zA-Z0-9_-]{8,80}"))&&ids.add(id))
             val url=it.getString("url").trim();require(url.length<=8192)
             if(url.startsWith("magnet:",true))Magnet.parse(url) else SourceResolver.normalize(url)
-            Entry(id,it.optString("title").take(200),url,it.optInt("tmdbId"),it.optBoolean("tv"))
+            val g=it.optJSONArray("genres")
+            Entry(id,it.optString("title").take(200),url,it.optInt("tmdbId"),it.optBoolean("tv"),it.optString("year").take(4),it.optString("posterPath").take(200),it.optString("overview").take(2500),(0 until minOf(g?.length()?:0,12)).map{n->g!!.optString(n).take(80)})
         }
     }
     companion object{
+        const val REPO="thenights20/framextv-library"
         fun bounded(input:java.io.InputStream,limit:Int):ByteArray{
             val out=java.io.ByteArrayOutputStream();val b=ByteArray(8192)
             while(true){val n=input.read(b);if(n<0)break;require(out.size()+n<=limit){"Arquivo excede limite."};out.write(b,0,n)}

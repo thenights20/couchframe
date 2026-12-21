@@ -45,7 +45,9 @@ class MainActivity : Activity() {
     private var torrent: TorrentStream? = null
     private var pendingTorrentReplace: JSONObject? = null
     private var retryCount=0
-    private var cloudEntries:List<CloudLibrary.Entry> = emptyList()
+    private var libraryPairing: LibraryPairing? = null
+    private var libraryPairDialog: AlertDialog? = null
+    private var cloudBusy=false
     private var availableUpdate:UpdateClient.Release?=null
     private var foreground=false
     private var currentHome=false
@@ -57,26 +59,27 @@ class MainActivity : Activity() {
             val p=getSharedPreferences("updates_v5",MODE_PRIVATE)
             val now=System.currentTimeMillis()
             val check=now-p.getLong("last_check",0)>=6*60*60*1000L
-            val sync=now-lastCloud>=5*60*1000L&&catalog.libraryRepo.isNotBlank()&&catalog.vault.get("github").isNotBlank()
+            val token=catalog.cloudToken()
+            val sync=now-lastCloud>=5*60*1000L&&token.isNotBlank()&&!cloudBusy&&libraryPairing==null
             if(check||sync){
                 autoBusy=true
                 if(check)p.edit().putLong("last_check",now).apply()
-                if(sync)lastCloud=now
+                if(sync){lastCloud=now;cloudBusy=true}
                 worker.execute{
                     val update=if(check)runCatching{UpdateClient.latest(this@MainActivity)} else null
-                    val cloud=if(sync)runCatching{CloudLibrary(catalog.libraryRepo,catalog.vault.get("github")).read()} else null
+                    val cloud=if(sync)runCatching{CloudLibrary(CloudLibrary.REPO,token).read()} else null
                     runOnUiThread{
                         autoBusy=false
                         if(isDestroyed||isFinishing)return@runOnUiThread
                         if(update?.isSuccess==true){availableUpdate=update.getOrNull();availableUpdate?.let{Toast.makeText(this@MainActivity,"Atualização do FrameXTV disponível em Configurações",Toast.LENGTH_LONG).show()}}
-                        if(cloud?.isSuccess==true){cloudEntries=cloud.getOrThrow();val count=newCloud().size;if(count>0)Toast.makeText(this@MainActivity,"$count conteúdo(s) no painel. Abra Sincronizar.",Toast.LENGTH_SHORT).show()}
+                        if(sync){cloudBusy=false;if(cloud?.isSuccess==true&&token==catalog.cloudToken()){applyCloud(cloud.getOrThrow(),false)} }
                     }
                 }
             }
         }
         ui.postDelayed(this,60000)
     }}
-    private fun newCloud()=cloudEntries.filter{e->catalog.movies.none{it.optString("origin")==e.url||it.optString("source")==e.url||it.optString("cloud_id")==e.id}}
+
     private var active: JSONObject? = null
     private var browser: WebView? = null
     private var pairing: PhoneInbox? = null
@@ -281,34 +284,63 @@ class MainActivity : Activity() {
         }.show()
     }
     private fun configureCloud(){
-        input("Repositório privado: proprietário/nome",catalog.libraryRepo){repo->
-            input("Token GitHub Contents: leitura",secret=true){token->
-                work("Conferindo acesso privado…",{CloudLibrary(repo,token).read()},{entries->
-                    catalog.vault.put("github",token);catalog.libraryRepo=repo;cloudEntries=entries;showCloud()
-                })
-            }
-        }
+        val connected=catalog.cloudToken().isNotBlank()
+        AlertDialog.Builder(this).setTitle(if(connected)"Biblioteca privada • conectada" else "Biblioteca privada • parear")
+            .setItems(arrayOf("Parear celular por QR Code","Inserir token manualmente","Sincronizar agora")){_,n->when(n){
+                0->pairLibrary()
+                1->input("Token FrameXTV-TV • somente leitura",secret=true){validateLibraryToken(it)}
+                2->if(connected)syncCloud() else pairLibrary()
+            }}.setNegativeButton("Fechar",null).show()
+    }
+    private fun validateLibraryToken(token:String){
+        if(!PairingCrypto.validToken(token)){error("Informe o token fine-grained FrameXTV-TV de leitura.");return}
+        work("Conferindo acesso privado…",{CloudLibrary(CloudLibrary.REPO,token).read()},{entries->
+            runCatching{catalog.saveCloudToken(token)}.onSuccess{
+                lastCloud=System.currentTimeMillis();applyCloud(entries,true)
+            }.onFailure{error("Não foi possível proteger a credencial.")}
+        },{error("Acesso não confirmado. Confira validade e permissão Contents: Read-only do token FrameXTV-TV.")})
+    }
+    private fun pairLibrary(){
+        if(libraryPairing!=null)return
+        work("Preparando pareamento seguro…",{LibraryPairing.create()},{inbox->
+            if(!foreground){inbox.stop();return@work}
+            libraryPairing=inbox
+            inbox.received={token->ui.postDelayed({
+                if(libraryPairing===inbox&&foreground){
+                    libraryPairDialog?.dismiss()
+                    AlertDialog.Builder(this).setTitle("Autorizar biblioteca nesta TV?")
+                        .setMessage("Confirme somente se você acabou de enviar seu token FrameXTV-TV pelo celular.")
+                        .setPositiveButton("Autorizar"){_,_->validateLibraryToken(token)}
+                        .setNegativeButton("Recusar",null).show()
+                }
+            },500)}
+            runCatching{
+                inbox.start()
+                val box=column()
+                box.addView(label("Escaneie pelo celular na mesma rede Wi-Fi. Use somente o token FrameXTV-TV. O QR expira em 3 minutos."))
+                val qr=ImageView(this);qr.setImageBitmap(inbox.qr());box.addView(qr,LinearLayout.LayoutParams(dp(320),dp(320)))
+                val dialog=AlertDialog.Builder(this).setTitle("Parear biblioteca • FrameXTV").setView(box).setNegativeButton("Cancelar",null).create()
+                libraryPairDialog=dialog
+                dialog.setOnDismissListener{inbox.stop();if(libraryPairing===inbox){libraryPairing=null;libraryPairDialog=null}}
+                dialog.show()
+                ui.postDelayed({if(libraryPairing===inbox)dialog.dismiss()},180000)
+            }.onFailure{inbox.stop();libraryPairing=null;libraryPairDialog=null;error("Pareamento local indisponível. Você ainda pode inserir o token manualmente.")}
+        },{error("Rede local indisponível. Conecte a TV e o celular à mesma rede.")})
     }
     private fun syncCloud(){
-        if(catalog.libraryRepo.isBlank()||catalog.vault.get("github").isBlank()){configureCloud();return}
-        val repo=catalog.libraryRepo;val token=catalog.vault.get("github")
-        work("Sincronizando biblioteca privada…",{CloudLibrary(repo,token).read()},{cloudEntries=it;showCloud()})
+        val token=catalog.cloudToken()
+        if(token.isBlank()){configureCloud();return}
+        if(cloudBusy){Toast.makeText(this,"Sincronização em andamento.",Toast.LENGTH_SHORT).show();return}
+        cloudBusy=true
+        work("Sincronizando biblioteca privada…",{CloudLibrary(CloudLibrary.REPO,token).read()},{entries->
+            cloudBusy=false;lastCloud=System.currentTimeMillis()
+            if(token==catalog.cloudToken())applyCloud(entries,true)
+        },{cloudBusy=false;error("Não foi possível sincronizar. Verifique sua conexão ou validade do token. Sua biblioteca foi preservada.")})
     }
-    private fun showCloud(){
-        val list=newCloud()
-        if(list.isEmpty()){error("Nenhum novo link no painel. Conteúdos locais permanecem preservados.");return}
-        AlertDialog.Builder(this).setTitle("Novos conteúdos • "+list.size).setItems(list.map{it.title.ifBlank{"Sem título"}}.toTypedArray()){_,n->
-            val e=list[n]
-            if(e.url.startsWith("magnet:",true)||e.url.substringBefore('?').endsWith(".torrent",true)||TransferIt.handle(e.url)!=null){accept(e.url);return@setItems}
-            work("Validando reprodução do link…",{SourceResolver.probe(e.url)},{source->
-                if(!source.video||!source.seekable){browse(e.url,null);return@work}
-                val finish:(JSONObject?,String)->Unit={meta,title->
-                    val m=catalog.add(source,e.url,meta,title);m.put("cloud_id",e.id);catalog.save();details(m)
-                }
-                if(e.tmdbId>0&&catalog.token.isNotBlank())fetchMeta(e.tmdbId,finish,e.tv)
-                else identify(e.title.ifBlank{MovieNames.guess(source.filename).title},MovieNames.guess(source.filename).year,finish)
-            },{browse(e.url,null)})
-        }.setNegativeButton("Fechar",null).show()
+    private fun applyCloud(entries:List<CloudLibrary.Entry>,manual:Boolean){
+        val changed=CloudMerge.merge(catalog.movies,entries,catalog.hiddenCloudIds())
+        if(changed>0){catalog.save();if(currentHome&&player==null&&browser==null)home()}
+        if(manual||changed>0)Toast.makeText(this,if(changed>0)"Biblioteca sincronizada: $changed inclusão(ões) ou ajuste(s)." else "Biblioteca sincronizada. Nenhum novo conteúdo.",Toast.LENGTH_LONG).show()
     }
     private fun backup(export:Boolean){
         if(export)AlertDialog.Builder(this).setTitle("Exportar biblioteca").setMessage("O backup contém links privados e metadados, mas não credenciais ou vídeos. Guarde-o em local seguro.").setPositiveButton("Escolher destino"){_,_->
@@ -378,7 +410,7 @@ class MainActivity : Activity() {
                             val previous=m.optString("torrent_meta")
                             val id=java.util.UUID.randomUUID().toString()
                             File(dir,id).writeBytes(raw)
-                            m.remove("technical");m.remove("height");m.put("torrent_meta",id).put("torrent_trackers",JSONArray(meta.trackers)).put("torrent_index",f.index)
+                            m.remove("cloud_pending");m.remove("technical");m.remove("height");m.put("torrent_meta",id).put("torrent_trackers",JSONArray(meta.trackers)).put("torrent_index",f.index)
                                 .put("source","torrent://$id").put("origin",origin).put("filename",f.name).put("mime","video/torrent").put("seekable",true)
                             catalog.save()
                             if(previous.matches(Regex("[a-f0-9-]{36}")))File(dir,previous).delete()
@@ -494,7 +526,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Confirmar") { _,_ ->
                 if (replace != null) {
                     removeTorrentMeta(replace)
-                    replace.remove("technical");replace.remove("height");replace.put("source",source.url).put("origin",origin).put("filename",source.filename).put("mime",source.mime.orEmpty()).put("seekable",source.seekable)
+                    replace.remove("cloud_pending");replace.remove("technical");replace.remove("height");replace.put("source",source.url).put("origin",origin).put("filename",source.filename).put("mime",source.mime.orEmpty()).put("seekable",source.seekable)
                     catalog.save(); details(replace)
                 } else {
                     val guess = MovieNames.guess(source.filename)
@@ -519,8 +551,13 @@ class MainActivity : Activity() {
     private fun fetchMeta(id:Int,done:(JSONObject?,String)->Unit,tv:Boolean=false) {
         work("Carregando detalhes…",{ Tmdb(catalog.token).details(id,tv) },{ meta -> done(meta,meta.optString("title")) })
     }
-    private fun details(m: JSONObject) {
+    private fun details(m: JSONObject, enrich:Boolean=true) {
         val meta=m.optJSONObject("meta")
+        if(enrich&&m.optString("cloud_id").isNotBlank()&&meta!=null&&meta.optInt("id")>0&&!meta.has("credits")&&catalog.token.isNotBlank()){
+            val token=catalog.token
+            work("Carregando metadados…",{Tmdb(token).details(meta.optInt("id"),meta.optString("media_type")=="tv")},{full->m.put("meta",full);catalog.save();details(m,false)},{details(m,false)})
+            return
+        }
         val credits=people(m)
         val directors=arr(credits,"crew").filter { it.optString("job")=="Director" }
         val cast=arr(credits,"cast").take(15)
@@ -562,7 +599,7 @@ class MainActivity : Activity() {
             col.addView(button(p.optString("name")) { filter=p.optString("name"); home() })
             r.addView(col)
         }; actors.addView(r); content.addView(actors)
-        content.addView(button("Remover da biblioteca") { AlertDialog.Builder(this).setMessage("Remover filme e progresso?").setPositiveButton("Remover") { _,_->removeTorrentMeta(m);catalog.movies.remove(m);catalog.save();home() }.setNegativeButton("Cancelar",null).show() })
+        content.addView(button("Remover da biblioteca") { AlertDialog.Builder(this).setMessage("Remover filme e progresso?").setPositiveButton("Remover") { _,_->catalog.hideCloud(m.optString("cloud_id"));removeTorrentMeta(m);catalog.movies.remove(m);catalog.save();home() }.setNegativeButton("Cancelar",null).show() })
         content.addView(button("Voltar") { home() })
         scroll.addView(content);screen(scroll);actions.getChildAt(0).requestFocus()
     }
@@ -572,6 +609,7 @@ class MainActivity : Activity() {
         m.remove("torrent_meta");m.remove("torrent_index");m.remove("torrent_trackers")
     }
     private fun play(m: JSONObject, retry:Int=0) {
+        if(m.optBoolean("cloud_pending")){accept(m.optString("origin"),m);return}
         releasePlayer()
         retryCount=retry
         if(m.optString("source").startsWith("torrent:")){
@@ -700,6 +738,6 @@ class MainActivity : Activity() {
     }
     override fun onBackPressed() { when { player!=null->{if(playback?.hideOrExit()!=true){releasePlayer();home()}};browser!=null->closeBrowser();else->{filter="Todos";home()} } }
     override fun onStart(){super.onStart();foreground=true;ui.removeCallbacks(auto);ui.post(auto)}
-    override fun onStop() { foreground=false;ui.removeCallbacks(auto);super.onStop(); if(player!=null){releasePlayer();home()};pairing?.stop();pairing=null }
-    override fun onDestroy() { releasePlayer();browser?.destroy();pairing?.stop();worker.shutdownNow();ui.removeCallbacksAndMessages(null);super.onDestroy() }
+    override fun onStop() { foreground=false;ui.removeCallbacks(auto);super.onStop(); if(player!=null){releasePlayer();home()};pairing?.stop();pairing=null;libraryPairDialog?.dismiss();libraryPairing?.stop();libraryPairing=null }
+    override fun onDestroy() { releasePlayer();browser?.destroy();pairing?.stop();libraryPairing?.stop();worker.shutdownNow();ui.removeCallbacksAndMessages(null);super.onDestroy() }
 }

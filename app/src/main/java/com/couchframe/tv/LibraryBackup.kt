@@ -40,6 +40,8 @@ object LibraryBackup {
                 val new=java.util.UUID.randomUUID().toString()
                 File(File(files,"torrent-meta").apply{mkdirs()},new).writeBytes(raw)
                 m.put("torrent_meta",new).put("source","torrent://$new")
+            }else if(m.optBoolean("cloud_pending")){
+                val origin=m.optString("origin");if(origin.startsWith("magnet:",true))Magnet.parse(origin) else SourceResolver.normalize(origin)
             }else SourceResolver.normalize(source)
             m.remove("torrent_backup");out.add(m)
         }

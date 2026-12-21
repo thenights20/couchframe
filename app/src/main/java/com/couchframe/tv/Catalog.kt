@@ -23,9 +23,17 @@ class Catalog(context: Context) {
         if (meta != null) movie.put("meta", meta)
         movies.add(0,movie); save(); return movie
     }
-    var libraryRepo:String
-        get()=prefs.getString("cloud_repo","").orEmpty()
-        set(value){prefs.edit().putString("cloud_repo",value).apply()}
+    // Retain the existing vault and preference names across in-place upgrades.
+    fun cloudToken():String {
+        val previous=prefs.getString("cloud_repo","").orEmpty()
+        return if(previous.isBlank()||previous.equals(CloudLibrary.REPO,true))vault.get("github") else ""
+    }
+    fun saveCloudToken(token:String){
+        vault.put("github",token)
+        check(prefs.edit().putString("cloud_repo",CloudLibrary.REPO).commit())
+    }
+    fun hiddenCloudIds():Set<String> = prefs.getStringSet("cloud_hidden",emptySet())?.toSet().orEmpty()
+    fun hideCloud(id:String){if(id.isNotBlank())prefs.edit().putStringSet("cloud_hidden",hiddenCloudIds()+id).apply()}
     var quality:String
         get()=prefs.getString("quality","original").orEmpty()
         set(value){prefs.edit().putString("quality",value).apply()}

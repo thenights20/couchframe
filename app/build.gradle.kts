@@ -14,8 +14,8 @@ android {
         applicationId = "dev.couchframe.private.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 20006
-        versionName = "2.0.2-beta5"
+        versionCode = 20007
+        versionName = "2.0.3-beta5"
     }
 
     // Release signing key lives outside git: keystore.properties (storeFile, storePassword, keyAlias, keyPassword).
@@ -60,4 +60,5 @@ dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("io.coil-kt:coil:2.7.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

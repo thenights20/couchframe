@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const {webcrypto}=require('node:crypto');
+const html=fs.readFileSync('web/FrameXTV-Parear.html','utf8');
+const ctx=vm.createContext({crypto:webcrypto,TextEncoder,TextDecoder,atob,btoa,Uint8Array});
+vm.runInContext(html.split('<script>')[1].split('</script>')[0],ctx);
+(async()=>{
+ const keys=await webcrypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:3072,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt']);
+ const key=Buffer.from(await webcrypto.subtle.exportKey('spki',keys.publicKey)).toString('base64url');
+ const c={v:1,ip:'192.168.1.2',port:12345,nonce:'0123456789abcdef0123456789abcdef',key};
+ const hash=Buffer.from(JSON.stringify(c)).toString('base64url');
+ const parsed=ctx.parseConfig('#'+hash);
+ const token='github_pat_'+'A'.repeat(82);
+ const dest=new URL(await ctx.encryptedUrl(parsed,token));
+ assert.equal(dest.hostname,c.ip);assert.equal(dest.pathname,'/pair/'+c.nonce);assert(!dest.href.includes(token));
+ const clear=await webcrypto.subtle.decrypt({name:'RSA-OAEP'},keys.privateKey,Buffer.from(dest.searchParams.get('packet'),'base64url'));
+ assert.equal(Buffer.from(clear).toString(),c.nonce+':'+token);
+ assert.throws(()=>ctx.parseConfig('#'+Buffer.from(JSON.stringify({...c,ip:'8.8.8.8'})).toString('base64url')));
+ assert.throws(()=>ctx.parseConfig('#'+Buffer.from(JSON.stringify({...c,ip:'192.168.001.2'})).toString('base64url')));
+ await assert.rejects(ctx.encryptedUrl(parsed,'ghp_legacy'));
+ console.log('Pairing browser crypto and IP validation: PASS');
+})().catch(e=>{console.error(e);process.exit(1)});

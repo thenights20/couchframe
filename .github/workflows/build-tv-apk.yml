@@ -146,6 +146,10 @@ jobs:
             FrameXTV-para-TV-pt-BR.apk
             FrameXTV-para-TV-pt-BR.apk.sha256
             web/FrameXTV-Painel.html
+            web/FrameXTV-Parear.html
+
+      - name: Test QR pairing browser encryption
+        run: node scripts/test-pairing.cjs
 
       - name: Check web panel script
         run: |
