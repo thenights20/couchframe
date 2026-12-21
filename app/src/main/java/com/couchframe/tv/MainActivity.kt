@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -84,6 +85,8 @@ class MainActivity : Activity() {
     private var active: JSONObject? = null
     private var browser: WebView? = null
     private var browserMovie:JSONObject?=null
+    private var providerHost:FrameLayout?=null
+    private var providerRemote:ProviderRemote?=null
     private var webFullscreen:View?=null
     private var webFullscreenCallback:WebChromeClient.CustomViewCallback?=null
     private var immersive=false
@@ -134,7 +137,11 @@ class MainActivity : Activity() {
     private fun applyImmersive(){
         window.decorView.systemUiVisibility=if(immersive) View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE else 0
     }
-    override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus)applyImmersive()}
+    override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus){applyImmersive();providerRemote?.focusTarget()}else providerRemote?.cancelPress()}
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean{
+        if(browser!=null&&providerRemote?.key(event)==true)return true
+        return super.dispatchKeyEvent(event)
+    }
     private fun arr(o: JSONObject?, key: String): List<JSONObject> {
         val a = o?.optJSONArray(key) ?: JSONArray()
         return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
@@ -464,6 +471,8 @@ class MainActivity : Activity() {
         var checking=false
         var resumed=false
         browser=web;browserMovie=replace
+        val host=FrameLayout(this).apply{setBackgroundColor(Color.BLACK);addView(web,FrameLayout.LayoutParams(-1,-1))}
+        providerHost=host
         web.setBackgroundColor(Color.BLACK)
         web.settings.apply {
             javaScriptEnabled=true;domStorageEnabled=true;allowFileAccess=false;allowContentAccess=false
@@ -516,13 +525,13 @@ class MainActivity : Activity() {
                 // Leave standard HTTPS navigation and media requests to the provider.
                 return !MediaLinks.https(request.url.toString())
             }
-            override fun onPageFinished(view:WebView,url:String){super.onPageFinished(view,url);if(browser===web){ui.removeCallbacks(poll);ui.post(poll)}}
+            override fun onPageFinished(view:WebView,url:String){super.onPageFinished(view,url);if(browser===web){providerRemote?.focusTarget();ui.removeCallbacks(poll);ui.post(poll)}}
         }
         web.webChromeClient=object:WebChromeClient(){
             override fun onShowCustomView(view:View,callback:WebChromeClient.CustomViewCallback){
                 if(browser!==web||webFullscreen!=null){callback.onCustomViewHidden();return}
                 webFullscreen=view;webFullscreenCallback=callback
-                web.visibility=View.GONE;root.addView(view,FrameLayout.LayoutParams(-1,-1));view.requestFocus()
+                web.visibility=View.GONE;host.addView(view,FrameLayout.LayoutParams(-1,-1));providerRemote?.changeTarget(view)
             }
             override fun onHideCustomView(){hideWebFullscreen()}
         }
@@ -530,17 +539,18 @@ class MainActivity : Activity() {
             if(provider==null&&MediaLinks.candidate(url,mime))attempt(url,android.webkit.URLUtil.guessFileName(url,disposition,mime),mime)
             else Toast.makeText(this,"O provedor não disponibilizou reprodução direta. Nenhum download foi iniciado.",Toast.LENGTH_LONG).show()
         }
-        screen(web,true);web.loadUrl(provider?:origin);web.requestFocus()
-        if(startNow)Toast.makeText(this,"Player do provedor • controles e qualidade dependem da fonte. Voltar: sair.",Toast.LENGTH_LONG).show()
+        screen(host,true);providerRemote=ProviderRemote(host,web);web.loadUrl(provider?:origin)
+        if(startNow)Toast.makeText(this,"OK: reproduzir no cursor • Setas: mover • Voltar: sair",Toast.LENGTH_LONG).show()
     }
     private fun hideWebFullscreen(){
-        webFullscreen?.let{root.removeView(it)};webFullscreen=null
+        webFullscreen?.let{providerHost?.removeView(it)};webFullscreen=null
         val cb=webFullscreenCallback;webFullscreenCallback=null;cb?.onCustomViewHidden()
-        browser?.visibility=View.VISIBLE;browser?.requestFocus()
+        browser?.let{it.visibility=View.VISIBLE;providerRemote?.changeTarget(it)}
     }
     private fun destroyBrowser(){
         val old=browser;browser=null;browserMovie=null
-        hideWebFullscreen()
+        providerRemote?.close();providerRemote=null
+        hideWebFullscreen();providerHost=null
         old?.apply{onPause();stopLoading();(parent as? android.view.ViewGroup)?.removeView(this);destroy()}
     }
     private fun closeBrowser(){val movie=browserMovie;destroyBrowser();if(movie!=null)details(movie,false) else home()}
