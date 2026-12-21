@@ -60,6 +60,7 @@ class MainActivity : Activity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         File(cacheDir,"stream").deleteRecursively() // remove old beta media cache
+        File(cacheDir,"updates").deleteRecursively()
         catalog = Catalog(this)
         root = FrameLayout(this).apply { setBackgroundColor(bg) }
         setContentView(root)
@@ -182,12 +183,31 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun checkUpdate() {
+        work("Consultando GitHub Releases…",{UpdateClient.latest(this)},{ release ->
+            if(release==null)error("Nenhuma atualização compatível encontrada.")
+            else AlertDialog.Builder(this).setTitle("Nova versão: "+release.tag)
+                .setMessage("Baixar e verificar o APK oficial? O Android solicitará confirmação para instalar. Nenhum vídeo será baixado.")
+                .setPositiveButton("Verificar e baixar"){_,_->
+                    if(android.os.Build.VERSION.SDK_INT>=26 && !packageManager.canRequestPackageInstalls()){
+                        error("Autorize a instalação pelo FrameXTV nas configurações do Android e depois verifique a atualização novamente.")
+                        runCatching{startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+packageName)))}
+                    }else work("Verificando integridade e assinatura…",{UpdateClient.download(this,release)},{apk ->
+                        val uri=androidx.core.content.FileProvider.getUriForFile(this,packageName+".updates",apk)
+                        AlertDialog.Builder(this).setTitle("APK verificado").setMessage("Assinatura, integridade e versão conferidas. Abrir instalador do Android?")
+                            .setPositiveButton("Instalar"){_,_->runCatching{startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))}.onFailure{error("Instalador do Android indisponível.")}}
+                            .setNegativeButton("Cancelar",null).show()
+                    })
+                }.setNegativeButton("Agora não",null).show()
+        })
+    }
     private fun settings() {
-        AlertDialog.Builder(this).setTitle("Configurações").setItems(arrayOf("Token de leitura TMDB","Limpar cache de vídeo","Sobre")) { _,n ->
+        AlertDialog.Builder(this).setTitle("Configurações").setItems(arrayOf("Token de leitura TMDB","Limpar cache de vídeo","Sobre","Verificar atualização do APK")) { _,n ->
             when(n) {
                 0 -> input("Token de leitura da API TMDB",secret=true) { catalog.token=it; Toast.makeText(this,"Configuração salva",Toast.LENGTH_SHORT).show() }
                 1 -> { File(cacheDir,"stream").deleteRecursively(); Toast.makeText(this,"Cache limpo",Toast.LENGTH_SHORT).show() }
-                2 -> error("FrameXTV 2.0 beta • Biblioteca de arquivos autorizados.\nTMDB: themoviedb.org\nStreaming sem cache de vídeo em disco; buffer em memória de aproximadamente 32 MB. Qualidade depende do arquivo e da TV.")
+                2 -> error("FrameXTV 2.0 Beta 3 • Biblioteca de arquivos autorizados.\nTMDB: themoviedb.org\nStreaming sem cache de vídeo em disco; buffer em memória de aproximadamente 32 MB. Qualidade depende do arquivo e da TV.")
+                3 -> checkUpdate()
             }
         }.show()
     }
@@ -236,7 +256,7 @@ class MainActivity : Activity() {
         val web = WebView(this)
         browser=web
         nav.addView(button("Voltar") { if(web.canGoBack()) web.goBack() else closeBrowser() })
-        nav.addView(button("Capturar streaming") { web.url?.let { capture(it, "", origin,replace) } })
+        
         nav.addView(button("Fechar") { closeBrowser() })
         box.addView(nav); box.addView(web,LinearLayout.LayoutParams(-1,0,1f))
         web.settings.apply {
@@ -246,27 +266,57 @@ class MainActivity : Activity() {
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
         val capturing=java.util.concurrent.atomic.AtomicBoolean(false)
+        val detected=linkedSetOf<String>()
+        fun candidate(url:String,name:String="") {
+            if(!MediaLinks.https(url)||browser!==web||!capturing.compareAndSet(false,true))return
+            capture(url,name,origin,replace){capturing.set(false)}
+        }
+        fun scan(manual:Boolean) {
+            web.evaluateJavascript("""JSON.stringify(Array.from(document.querySelectorAll('video')).filter(v=>!v.mediaKeys && !v.srcObject).flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll('source')).map(s=>s.src)]).filter(u=>u&&u.startsWith('https://')))""") { result ->
+                if(browser!==web)return@evaluateJavascript
+                val urls=runCatching {
+                    val a=JSONArray(org.json.JSONTokener(result).nextValue() as String)
+                    (0 until a.length()).map{a.getString(it)}
+                }.getOrDefault(emptyList())
+                val choices=(urls+detected).filter{MediaLinks.https(it) && !Uri.parse(it).host.orEmpty().endsWith("googlevideo.com")}.distinct().take(30)
+                if(manual){
+                    if(choices.isEmpty())error("Nenhuma fonte HTML5 acessível encontrada. Clique em Play na página e tente novamente.")
+                    else if(choices.size==1)candidate(choices.first())
+                    else AlertDialog.Builder(this).setTitle("Escolha a fonte de vídeo")
+                        .setItems(choices.map{Uri.parse(it).host+" • "+Uri.parse(it).lastPathSegment.orEmpty().take(90)}.toTypedArray()){_,n->candidate(choices[n])}.setNegativeButton("Cancelar",null).show()
+                }
+            }
+        }
+        nav.addView(button("Capturar streaming"){scan(true)},1)
+        web.settings.mediaPlaybackRequiresUserGesture=true
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):android.webkit.WebResourceResponse? {
                 val url=request.url.toString()
-                val path=request.url.path.orEmpty()
-                val media=SourceResolver.isVideo(null,path)
-                val transferFile=TransferIt.requestHeaders(url).isNotEmpty()
-                if(request.method=="GET" && (media || transferFile)){
-                    if(capturing.compareAndSet(false,true)) runOnUiThread {
-                        capture(url,request.url.getQueryParameter("fn").orEmpty(),origin,replace) {capturing.set(false)}
+                val mime=request.requestHeaders.entries.firstOrNull{it.key.equals("Accept",true)}?.value?.substringBefore(',')
+                val media=MediaLinks.candidate(url,mime)||TransferIt.requestHeaders(url).isNotEmpty()
+                if(request.method=="GET" && media && MediaLinks.driveFile(url)==null){
+                    runOnUiThread {
+                        if(browser===web && detected.size<30)detected.add(url)
                     }
+                    // Do not fetch an identified media payload in WebView; native player validates ranges.
                     return android.webkit.WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(ByteArray(0)))
                 }
                 return null
             }
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                return !request.url.scheme.equals("https",true) || request.url.userInfo != null
+                val url=request.url.toString()
+                if(!MediaLinks.https(url))return true
+                if(request.hasGesture() && MediaLinks.candidate(url) && MediaLinks.driveFile(url)==null){
+                    candidate(url);return true
+                }
+                return false
             }
+            override fun onPageFinished(view:WebView,url:String){super.onPageFinished(view,url);scan(false)}
         }
         web.setDownloadListener { url, _, disposition, mime, _ ->
             val name = android.webkit.URLUtil.guessFileName(url,disposition,mime)
-            if(capturing.compareAndSet(false,true))capture(url,name,origin,replace){capturing.set(false)}
+            if(MediaLinks.candidate(url,mime)||SourceResolver.isVideo(mime,name)||TransferIt.requestHeaders(url).isNotEmpty())candidate(url,name)
+            else error("O endereço não é uma fonte de vídeo identificável. Nenhum download foi iniciado.")
         }
         screen(box); web.loadUrl(origin); web.requestFocus()
     }

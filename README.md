@@ -1,4 +1,4 @@
-# FrameXTV para TV — biblioteca pessoal (2.0 beta2)
+# FrameXTV para TV — biblioteca pessoal (2.0 beta3)
 
 Aplicativo Android TV/Google TV para mídia autorizada pelo usuário. Preserva nome, ícone, banner, identificador de pacote e configuração de assinatura do projeto anterior; substitui o site incorporado por catálogo local nativo.
 
@@ -8,10 +8,13 @@ Aplicativo Android TV/Google TV para mídia autorizada pelo usuário. Preserva n
 - TMDB: em Configurações, inserir o **API Read Access Token** da própria conta (não publicar no GitHub). A pesquisa utiliza apenas título e ano inferidos; confira o resultado ou ID manualmente. O vídeo permanece no servidor de origem.
 - Player Media3, progressivo MP4/MKV conforme codecs do dispositivo, HLS/DASH sem proteção, retomada, histórico, favoritos, faixas de áudio e legendas. Sem cache de vídeo em disco; buffer alvo de 32 MiB. MP4/MKV e outros progressivos usam requisições HTTPS de até 4 MiB com validação obrigatória de HTTP 206. Resolução registrada a partir da reprodução real, até 4K segundo arquivo, rede e decodificador.
 - URLs temporárias podem expirar: abra a origem novamente ou substitua o link na ficha, sem apagar progresso.
-- Transfer.it: consulta de metadados de links públicos e resolução autorizada do endereço por arquivo, renovado ao abrir o player. Google Drive: somente arquivos disponibilizados por URL GET HTTPS reproduzível. Arquivos privados, autenticação OAuth do Drive, links blob e downloads em ZIP não estão implementados. A aceitação de Range não garante que todos os seeks funcionem.
+- Transfer.it: consulta de metadados de links públicos e resolução autorizada do endereço por arquivo, renovado ao abrir o player. Google Drive: links públicos /file/d, /open e /uc são normalizados para o endereço de download autorizado, preservando resourcekey. Se aparecer uma confirmação oficial, use o navegador. Nunca são fabricados tokens de confirmação. Somente arquivos disponibilizados por URL GET HTTPS reproduzível. Arquivos privados, autenticação OAuth do Drive, links blob e downloads em ZIP não estão implementados. A aceitação de Range não garante que todos os seeks funcionem.
+
+- Navegador: clique em Play e depois **Capturar streaming**. O aplicativo examina as fontes HTML5 e requisições GET de MP4, MKV, HLS e DASH; ignora blobs, segmentos isolados e fontes protegidas. Não exporta cookies ou autenticação.
+- Atualizações: Configurações > Verificar atualização do APK. Confere a versão, pacote, SHA-256 e certificado do APK instalado antes de abrir o instalador Android. Requer uma chave permanente nos secrets do GitHub Actions para atualizar sem reinstalar. Um APK com assinatura diferente é sempre recusado.
 
 ## Validação
-Código, testes unitários de nomes e reconhecimento de mídia e workflow de build de teste. A release exige execução manual em main com opção publish=true. Testar em TCL Android 12 física antes de considerar produção.
+Código, testes unitários de nomes e reconhecimento de mídia e workflow de build de teste. A release Beta 3 é publicada no branch de streaming somente após os testes, build e verificação de assinatura no workflow. Testar em TCL Android 12 física antes de considerar produção.
 O teste de acesso parcial do Transfer.it utiliza um arquivo MKV de 56,8 GB; não se realiza download integral. A reprodução no aparelho ainda depende de testes físicos e dos codecs suportados. Nenhuma credencial TMDB fornecida; teste real depende de token válido. Não há teste físico local.
 
 ## Créditos

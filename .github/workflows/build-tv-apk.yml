@@ -91,6 +91,7 @@ jobs:
           ! grep -q 'BIND_ACCESSIBILITY_SERVICE' apk-manifest.txt
           ! grep -q 'android.accessibilityservice' apk-manifest.txt
           ! grep -q 'android:debuggable.*0xffffffff' apk-manifest.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
           sha256sum "$APK" > apk-sha256.txt
 
       - name: Prepare APK for direct download
@@ -103,22 +104,24 @@ jobs:
       - name: Store test APK
         uses: actions/upload-artifact@v4
         with:
-          name: FrameXTV-2.0-beta2
+          name: FrameXTV-2.0-beta3
           path: |
             FrameXTV-para-TV-pt-BR.apk
             FrameXTV-para-TV-pt-BR.apk.sha256
 
       - name: Publish direct APK download
         if: >-
-          (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: streaming only beta2')
+          (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: streaming beta3')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="v2.0.${GITHUB_RUN_NUMBER}-ptbr"
+          VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts)
+          test -n "$VERSION_CODE"
           gh release create "$TAG" \
             "FrameXTV-para-TV-pt-BR.apk" \
             "FrameXTV-para-TV-pt-BR.apk.sha256" \
-            --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta — Português do Brasil ($TAG)" \
-            --notes "Streaming por intervalos, sem armazenamento de vídeo, com integração Transfer.it para links públicos. Compatibilidade depende do servidor e do dispositivo. Assinatura de teste variável sem chave configurada. Não desative o Play Protect."
+            --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta 3 — Português do Brasil ($TAG)" \
+            --notes "$(printf 'android-version-code: %s\n\nStreaming autorizado por intervalos, Transfer.it, Google Drive e detecção HTML5; atualização com verificação SHA-256 e assinatura. Compatibilidade depende do servidor e dispositivo. Sem chave permanente, atualizações entre assinaturas diferentes são bloqueadas. Não desative o Play Protect.' "$VERSION_CODE")"

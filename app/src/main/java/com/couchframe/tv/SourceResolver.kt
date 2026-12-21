@@ -48,9 +48,23 @@ object SourceResolver {
         }
         error("Excesso de redirecionamentos.")
     }
+    private fun checkManifest(url:String):Boolean {
+        val c=connectRange(url,0,65535)
+        try {
+            if(c.responseCode !in 200..299)return false
+            val bytes=ByteArray(65536)
+            var used=0
+            c.inputStream.use { input ->
+                while(used<bytes.size){val n=input.read(bytes,used,bytes.size-used);if(n<=0)break;used+=n}
+            }
+            val text=String(bytes,0,used,Charsets.UTF_8).trimStart('﻿',' ','\n','\r','\t')
+            if(text.contains("ContentProtection",true)||text.contains("SAMPLE-AES",true)||text.contains("KEYFORMAT=",true))return false
+            return text.startsWith("#EXTM3U")||Regex("(?s)^(?:<\\?xml.*?\\?>\\s*)?<MPD(?:\\s|>)").containsMatchIn(text)
+        }finally{c.disconnect()}
+    }
     fun probe(input:String,suggested:String=""):Result{
         val source=normalize(input)
-        val resolved=TransferIt.resolveFile(source)
+        val resolved=TransferIt.resolveFile(MediaLinks.driveFile(source) ?: source)
         val conn=connectRange(resolved,0,0)
         try {
             val status=conn.responseCode
@@ -70,8 +84,9 @@ object SourceResolver {
                 finally{next.disconnect()}
             }.getOrDefault(false))
             // Keep the original per-file endpoint to obtain fresh storage redirects per range.
-            val stable=if(TransferIt.requestHeaders(source).isNotEmpty()) source else finalUrl
-            return Result(stable,name,mime,seekable||manifest,video)
+            val stable=if(TransferIt.requestHeaders(source).isNotEmpty()) source else MediaLinks.driveFile(source) ?: finalUrl
+            val validManifest=manifest && video && checkManifest(finalUrl)
+            return Result(stable,name,mime,if(manifest) validManifest else seekable,video)
         }finally{conn.disconnect()}
     }
 }
