@@ -74,7 +74,7 @@ data class Magnet(val hash:ByteArray,val trackers:List<String>) {
             val hash=if(xt.matches(Regex("[a-fA-F0-9]{40}")))ByteArray(20){xt.substring(it*2,it*2+2).toInt(16).toByte()}
             else {require(xt.matches(Regex("[A-Za-z2-7]{32}")));val abc="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";val out=ByteArray(20);var bits=0;var v=0;var n=0;for(c in xt.uppercase(java.util.Locale.ROOT)){v=(v shl 5) or abc.indexOf(c);bits+=5;if(bits>=8){bits-=8;out[n++]=(v shr bits).toByte()}};out}
             val trackers=q.filter{it.first=="tr"}.map{it.second}.filter(TorrentMeta::validTracker).distinct().take(12)
-            require(trackers.isNotEmpty()){"Magnet precisa de tracker UDP ou HTTPS; DHT ainda não é suportado."}
+            // Trackerless public magnets use bounded DHT discovery.
             return Magnet(hash,trackers)
         }
     }

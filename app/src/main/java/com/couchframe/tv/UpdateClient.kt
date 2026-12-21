@@ -15,7 +15,7 @@ object UpdateClient {
     private const val repo="thenights20/couchframe"
     private const val assetName="FrameXTV-para-TV-pt-BR.apk"
     private const val maxApk=64L*1024*1024
-    data class Release(val tag:String,val version:Long,val url:String,val size:Long,val hash:String)
+    data class Release(val tag:String,val version:Long,val url:String,val size:Long,val hash:String,val certificate:String)
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
     private fun sha(bytes:ByteArray)=hex(MessageDigest.getInstance("SHA-256").digest(bytes))
     @Suppress("DEPRECATION")
@@ -27,7 +27,7 @@ object UpdateClient {
         val certs=if(Build.VERSION.SDK_INT>=28)info.signingInfo?.apkContentsSigners else info.signatures
         return certs.orEmpty().map{sha(it.toByteArray())}.toSet()
     }
-    private fun connect(input:String,api:Boolean):HttpURLConnection {
+    private fun connect(input:String,api:Boolean,etag:String=""):HttpURLConnection {
         var current=input
         repeat(6){
             val u=URL(current)
@@ -38,7 +38,9 @@ object UpdateClient {
             c.setRequestProperty("User-Agent","FrameXTV-Update")
             c.setRequestProperty("Accept",if(api)"application/vnd.github+json" else "application/octet-stream")
             c.setRequestProperty("Accept-Encoding","identity")
+            if(api&&etag.isNotBlank())c.setRequestProperty("If-None-Match",etag)
             val status=c.responseCode
+            if(api&&status==304)return c
             if(status in 300..399){
                 val location=c.getHeaderField("Location");c.disconnect()
                 require(!location.isNullOrEmpty()){"Redirecionamento inválido."}
@@ -50,12 +52,17 @@ object UpdateClient {
         }
         error("Redirecionamentos em excesso.")
     }
-    fun latest(context:Context):Release? {
+    @Synchronized fun latest(context:Context):Release? {
         val installed=code(context.packageManager.getPackageInfo(context.packageName,0))
-        val c=connect("https://api.github.com/repos/$repo/releases?per_page=15",true)
+        val prefs=context.getSharedPreferences("updates_v5",Context.MODE_PRIVATE)
+        val c=connect("https://api.github.com/repos/$repo/releases?per_page=15",true,prefs.getString("etag","").orEmpty())
         val releases=try{
-            val bytes=c.inputStream.use{ it.readNBytesCompat(1024*1024) }
-            JSONArray(String(bytes,Charsets.UTF_8))
+            val body=if(c.responseCode==304)prefs.getString("response","[]").orEmpty() else {
+                val value=String(c.inputStream.use{it.readNBytesCompat(1024*1024)},Charsets.UTF_8)
+                JSONArray(value)
+                prefs.edit().putString("etag",c.getHeaderField("ETag").orEmpty()).putString("response",value).apply();value
+            }
+            JSONArray(body)
         }finally{c.disconnect()}
         val result=mutableListOf<Release>()
         for(i in 0 until releases.length()){
@@ -64,6 +71,8 @@ object UpdateClient {
             if(r.optBoolean("draft")||!tag.matches(Regex("v2\\.0\\.[0-9]+-ptbr")))continue
             val version=Regex("(?m)^android-version-code: ([0-9]+)\\s*$").find(r.optString("body"))?.groupValues?.get(1)?.toLongOrNull()?:continue
             if(version<=installed)continue
+            val cert=Regex("(?m)^android-certificate-sha256: ([a-fA-F0-9]{64})\\s*$").find(r.optString("body"))?.groupValues?.get(1)?.lowercase()?:continue
+            if(cert !in signatures(context.packageManager.getPackageInfo(context.packageName,flags())))continue
             val a=r.optJSONArray("assets")?:continue
             for(j in 0 until a.length()){
                 val item=a.getJSONObject(j)
@@ -71,7 +80,7 @@ object UpdateClient {
                 val hash=item.optString("digest").removePrefix("sha256:")
                 val url=item.optString("browser_download_url")
                 if(item.optString("name")==assetName && url=="https://github.com/$repo/releases/download/$tag/$assetName" &&
-                    size in 1..maxApk && hash.matches(Regex("[a-fA-F0-9]{64}")))result.add(Release(tag,version,url,size,hash.lowercase()))
+                    size in 1..maxApk && hash.matches(Regex("[a-fA-F0-9]{64}")))result.add(Release(tag,version,url,size,hash.lowercase(),cert))
             }
         }
         return result.maxByOrNull{it.version}
@@ -83,6 +92,7 @@ object UpdateClient {
         return out.toByteArray()
     }
     fun download(context:Context,r:Release):File {
+        require(r.certificate in signatures(context.packageManager.getPackageInfo(context.packageName,flags()))){"Certificado não corresponde ao instalado."}
         val dir=File(context.cacheDir,"updates").apply{mkdirs()}
         val file=File(dir,"FrameXTV-update.apk")
         file.delete()

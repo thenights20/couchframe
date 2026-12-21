@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publicar APK (somente main, após autorização)'
+        description: 'Publicar APK assinado com a chave permanente'
         type: boolean
         default: false
 
@@ -59,13 +59,16 @@ jobs:
           TV_STORE_PASSWORD: ${{ secrets.TV_STORE_PASSWORD }}
           TV_KEY_ALIAS: ${{ secrets.TV_KEY_ALIAS }}
           TV_KEY_PASSWORD: ${{ secrets.TV_KEY_PASSWORD }}
+          TV_CERT_SHA256: ${{ secrets.TV_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          if [ -n "$TV_KEYSTORE" ] && [ -n "$TV_STORE_PASSWORD" ] && [ -n "$TV_KEY_ALIAS" ] && [ -n "$TV_KEY_PASSWORD" ]; then
+          if [ -n "$TV_KEYSTORE" ] && [ -n "$TV_STORE_PASSWORD" ] && [ -n "$TV_KEY_ALIAS" ] && [ -n "$TV_KEY_PASSWORD" ] && [ -n "$TV_CERT_SHA256" ]; then
+            echo "PERSISTENT_SIGNING=true" >> "$GITHUB_ENV"
             printf '%s' "$TV_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/tv-release.jks"
             printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/tv-release.jks" "$TV_STORE_PASSWORD" "$TV_KEY_ALIAS" "$TV_KEY_PASSWORD" > keystore.properties
           else
-            echo "No persistent signing configured; using temporary test signature."
+            echo "PERSISTENT_SIGNING=false" >> "$GITHUB_ENV"
+            echo "No persistent signing configured; test candidate only."
           fi
 
       - name: Build release APK
@@ -83,6 +86,8 @@ jobs:
 
       - name: Inspect APK and calculate hash
         shell: bash
+        env:
+          TV_CERT_SHA256: ${{ secrets.TV_CERT_SHA256 }}
         run: |
           set -euo pipefail
           APK=app/build/outputs/apk/release/app-release.apk
@@ -91,7 +96,13 @@ jobs:
           ! grep -q 'BIND_ACCESSIBILITY_SERVICE' apk-manifest.txt
           ! grep -q 'android.accessibilityservice' apk-manifest.txt
           ! grep -q 'android:debuggable.*0xffffffff' apk-manifest.txt
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee cert.txt
+          CERT=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' cert.txt)
+          test "${#CERT}" = 64
+          echo "CERT_SHA256=$CERT" >> "$GITHUB_ENV"
+          if [ "$PERSISTENT_SIGNING" = true ]; then
+            test "$CERT" = "$TV_CERT_SHA256"
+          fi
           sha256sum "$APK" > apk-sha256.txt
 
       - name: Prepare APK for direct download
@@ -104,24 +115,40 @@ jobs:
       - name: Store test APK
         uses: actions/upload-artifact@v4
         with:
-          name: FrameXTV-2.0-beta4
+          name: FrameXTV-2.0-beta5
           path: |
             FrameXTV-para-TV-pt-BR.apk
             FrameXTV-para-TV-pt-BR.apk.sha256
+            web/FrameXTV-Painel.html
 
-      - name: Publish direct APK download
+      - name: Check web panel script
+        run: |
+          python - <<'PY2'
+          from pathlib import Path
+          html=Path('web/FrameXTV-Painel.html').read_text()
+          Path('/tmp/framextv-panel.js').write_text(html.split('<script>')[1].split('</script>')[0])
+          PY2
+          node --check /tmp/framextv-panel.js
+
+      - name: Publish tested candidate or permanent release
         if: >-
-          (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: streaming beta4')
+          (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.ref == 'refs/heads/dev/personal-streaming-v2' && github.event_name == 'push' && github.event.head_commit.message == 'release: streaming beta5')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v2.0.${GITHUB_RUN_NUMBER}-ptbr"
           VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts)
           test -n "$VERSION_CODE"
-          gh release create "$TAG" \
-            "FrameXTV-para-TV-pt-BR.apk" \
-            "FrameXTV-para-TV-pt-BR.apk.sha256" \
-            --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta 4 — Português do Brasil ($TAG)" \
-            --notes "$(printf 'android-version-code: %s\n\nPlayer TV nativo, biblioteca renovada, streaming HTTPS e P2P experimental (BitTorrent v1 com trackers UDP/HTTPS, sem DHT); atualização com verificação SHA-256 e assinatura. Compatibilidade depende do servidor e dispositivo. Sem chave permanente, atualizações entre assinaturas diferentes são bloqueadas. Não desative o Play Protect.' "$VERSION_CODE")"
+          if [ "$PERSISTENT_SIGNING" = true ]; then
+            TAG="v2.0.${GITHUB_RUN_NUMBER}-ptbr"
+            gh release create "$TAG" "FrameXTV-para-TV-pt-BR.apk" "FrameXTV-para-TV-pt-BR.apk.sha256" web/FrameXTV-Painel.html \
+              --target "$GITHUB_SHA" --prerelease --title "FrameXTV 2.0 Beta 5" \
+              --notes "$(printf 'android-version-code: %s\nandroid-certificate-sha256: %s\n\nBeta 5: interface Cinematic Glass, biblioteca privada, qualidade detectada e atualização verificada. APK exige mesma assinatura instalada.' "$VERSION_CODE" "$CERT_SHA256")"
+          else
+            TAG="v2.0.${GITHUB_RUN_NUMBER}-beta5-test"
+            cp FrameXTV-para-TV-pt-BR.apk FrameXTV-Beta5-CANDIDATO-NAO-INSTALE.apk
+            gh release create "$TAG" web/FrameXTV-Painel.html FrameXTV-Beta5-CANDIDATO-NAO-INSTALE.apk \
+              --target "$GITHUB_SHA" --prerelease --title "FrameXTV Beta 5 — candidato sem assinatura permanente" \
+              --notes "Compilação de teste. NÃO instale sobre a versão existente nem desinstale a versão anterior. Assinatura temporária, excluída da atualização automática. Configure a chave permanente antes da versão definitiva. Painel HTML disponível para preparar a biblioteca privada."
+          fi

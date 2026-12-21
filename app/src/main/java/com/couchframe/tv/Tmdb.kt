@@ -25,12 +25,16 @@ class Tmdb(private val token: String) {
     fun search(title: String, year: String?): List<JSONObject> {
         val q = mutableMapOf("query" to title, "include_adult" to "false")
         if (!year.isNullOrBlank()) q["year"] = year
-        val arr = get("search/movie", q).getJSONArray("results")
-        return (0 until minOf(arr.length(), 15)).map { arr.getJSONObject(it) }
+        val arr = get("search/multi", q.filterKeys{it!="year"}).getJSONArray("results")
+        return (0 until minOf(arr.length(), 30)).map { arr.getJSONObject(it) }.filter{it.optString("media_type") in listOf("movie","tv")}.map{
+            if(it.optString("media_type")=="tv"){it.put("title",it.optString("name"));it.put("release_date",it.optString("first_air_date"))};it
+        }.sortedByDescending{year!=null&&it.optString("release_date").startsWith(year)}.take(15)
     }
-    fun details(id: Int): JSONObject {
+    fun details(id: Int, tv:Boolean=false): JSONObject {
         require(id > 0)
-        return get("movie/$id", mapOf("append_to_response" to "credits,videos",
-            "include_video_language" to "pt,en,null"))
+        return get(if(tv)"tv/$id" else "movie/$id", mapOf("append_to_response" to "credits,videos,images",
+            "include_image_language" to "pt,en,null","include_video_language" to "pt,en,null")).apply{
+            if(tv){put("title",optString("name"));put("release_date",optString("first_air_date"));put("media_type","tv")}
+        }
     }
 }

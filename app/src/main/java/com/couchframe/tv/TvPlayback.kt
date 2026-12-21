@@ -23,13 +23,13 @@ class TvPlayback(context:Context,private val exo:ExoPlayer,title:String,
     private val onEpisodes:()->Unit,private val onSettings:()->Unit,private val info:()->String):FrameLayout(context) {
     private val ui=Handler(Looper.getMainLooper())
     private val controls=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(32),dp(44),dp(32),dp(20))
-        background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,0xe8090b12.toInt(),0xff090b12.toInt()))}
+        background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,0xe81d1329.toInt(),0xff110d1b.toInt()))}
     private val video=PlayerView(context).apply { player=exo;useController=false;isFocusable=false }
     private val spinner=ProgressBar(context)
     private val status=txt("",14f)
     private val quality=txt("",14f)
     private val elapsed=txt("",15f)
-    private val timeline=SeekBar(context).apply{max=10000;isFocusable=true;progressTintList=android.content.res.ColorStateList.valueOf(0xffeb5263.toInt());thumbTintList=android.content.res.ColorStateList.valueOf(Color.WHITE)}
+    private val timeline=SeekBar(context).apply{max=10000;isFocusable=true;progressTintList=android.content.res.ColorStateList.valueOf(0xffd475c8.toInt());thumbTintList=android.content.res.ColorStateList.valueOf(Color.WHITE)}
     private var scrubbing=false
     private val playPause=action("Pausar"){toggle()}
     private val actions=LinearLayout(context).apply{gravity=Gravity.CENTER_VERTICAL}
@@ -40,7 +40,7 @@ class TvPlayback(context:Context,private val exo:ExoPlayer,title:String,
     private fun action(t:String,f:()->Unit)=Button(context).apply{
         text=t;isAllCaps=false;setTextColor(Color.WHITE);textSize=15f;minWidth=0;minimumWidth=0;minimumHeight=dp(44);isFocusable=true
         setPadding(dp(12),dp(3),dp(12),dp(3))
-        fun style(focused:Boolean)=GradientDrawable().apply{cornerRadius=dp(12).toFloat();setColor(if(focused)0xffee5969.toInt() else 0xff232936.toInt());if(focused)setStroke(dp(2),Color.WHITE)}
+        fun style(focused:Boolean)=GradientDrawable().apply{cornerRadius=dp(12).toFloat();setColor(if(focused)0xffac55b6.toInt() else 0x883e354f);if(focused)setStroke(dp(2),Color.WHITE)}
         background=style(false)
         setOnFocusChangeListener{_,focus->background=style(focus);if(focus)keepVisible()}
         setOnClickListener{keepVisible();f()}
@@ -87,7 +87,7 @@ class TvPlayback(context:Context,private val exo:ExoPlayer,title:String,
         spinner.visibility=if(buffering)View.VISIBLE else View.GONE
         playPause.text=if(exo.playWhenReady&&exo.playbackState!=Player.STATE_ENDED)"Pausar" else "Reproduzir"
         status.text=(when{buffering->"Carregando…";exo.playbackState==Player.STATE_ENDED->"Concluído";!exo.playWhenReady->"Pausado";else->"Reproduzindo"})+"  "+info()
-        val f=exo.videoFormat;quality.text=if(f!=null&&f.height>0)(if(f.height>=2160)"4K" else "${f.height}p")+"  •  "+(f.sampleMimeType?.substringAfter("/")?.uppercase().orEmpty()) else ""
+        val f=exo.videoFormat;quality.text=if(f!=null&&f.height>0)"Agora: "+QualityInfo.label(f.width,f.height)+" • "+f.width+"×"+f.height+" "+QualityInfo.hdr(f) else ""
         if(!exo.playWhenReady&& !shown)keepVisible()
     }
     private fun toggle(){if(exo.playbackState==Player.STATE_ENDED){exo.seekTo(0);exo.play()}else if(exo.playWhenReady)exo.pause() else exo.play();keepVisible()}

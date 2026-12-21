@@ -16,6 +16,8 @@ class TorrentWire(private val hash:ByteArray,private val trackers:List<String>,p
     @Volatile private var socket:Socket?=null
     @Volatile private var udp:DatagramSocket?=null
     @Volatile private var http:HttpURLConnection?=null
+    @Volatile private var dht:DhtLookup?=null
+    private var trackerCursor=0
     @Volatile var peers=Peers(testPeers,0);private set
     private var lastAnnounce=if(testPeers.isEmpty())0L else System.currentTimeMillis()
     private fun alive(){require(!closed.get()){"Torrent encerrado."}}
@@ -56,8 +58,14 @@ class TorrentWire(private val hash:ByteArray,private val trackers:List<String>,p
         alive()
         if(!force&&peers.addresses.isNotEmpty()&&System.currentTimeMillis()-lastAnnounce<120000)return peers
         var best=Peers(emptyList(),0)
-        for(t in trackers.take(4)){alive();val p=runCatching{if(t.startsWith("udp:"))udp(t) else https(t)}.getOrNull()?:continue
+        val rotated=if(trackers.isEmpty())emptyList() else trackers.drop(trackerCursor%trackers.size)+trackers.take(trackerCursor%trackers.size)
+        for(t in rotated.take(6)){alive();trackerCursor++;val p=runCatching{if(t.startsWith("udp:"))udp(t) else https(t)}.getOrNull()?:continue
             best=Peers((best.addresses+p.addresses).distinct().take(80),maxOf(best.seeders,p.seeders));if(best.addresses.size>=8)break}
+        if(best.addresses.size<4){
+            val lookup=DhtLookup(hash);dht=lookup
+            val extra=runCatching{lookup.use{it.query()}}.getOrDefault(emptyList());dht=null
+            best=Peers((best.addresses+extra).distinct().take(80),best.seeders)
+        }
         if(best.addresses.isNotEmpty()){peers=best;lastAnnounce=System.currentTimeMillis()}
         require(peers.addresses.isNotEmpty()){"Nenhum peer disponível nos trackers compatíveis."};return peers
     }
@@ -140,7 +148,8 @@ class TorrentWire(private val hash:ByteArray,private val trackers:List<String>,p
             val data=runCatching{getPiece(p,index,meta.pieceSize(index)).also{require(meta.verify(index,it))}}.getOrNull()
             if(data!=null){current=p;return data};runCatching{p.close()}
         }
-        error("Trecho indisponível ou corrompido. Tente novamente quando houver mais seeders.")
+        runCatching{discover(true)}
+        error("Trecho indisponível ou corrompido. Conexões atualizadas; tente novamente.")
     }
-    override fun close(){closed.set(true);runCatching{socket?.close()};runCatching{udp?.close()};http?.disconnect()}
+    override fun close(){closed.set(true);runCatching{socket?.close()};runCatching{udp?.close()};http?.disconnect();dht?.close()}
 }

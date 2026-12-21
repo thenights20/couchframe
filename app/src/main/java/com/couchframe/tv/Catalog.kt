@@ -6,9 +6,12 @@ import org.json.JSONObject
 import java.util.UUID
 
 class Catalog(context: Context) {
+    val vault=SecureVault(context)
     private val prefs = context.getSharedPreferences("personal_library_v2", Context.MODE_PRIVATE)
     val movies = mutableListOf<JSONObject>()
     init {
+        val legacy=prefs.getString("tmdb_token","").orEmpty()
+        if(legacy.isNotBlank())runCatching{if(vault.get("tmdb").isBlank())vault.put("tmdb",legacy);prefs.edit().remove("tmdb_token").commit()}
         val arr = runCatching { JSONArray(prefs.getString("movies", "[]")) }.getOrDefault(JSONArray())
         for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { movies.add(it) }
     }
@@ -20,7 +23,13 @@ class Catalog(context: Context) {
         if (meta != null) movie.put("meta", meta)
         movies.add(0,movie); save(); return movie
     }
+    var libraryRepo:String
+        get()=prefs.getString("cloud_repo","").orEmpty()
+        set(value){prefs.edit().putString("cloud_repo",value).apply()}
+    var quality:String
+        get()=prefs.getString("quality","original").orEmpty()
+        set(value){prefs.edit().putString("quality",value).apply()}
     var token: String
-        get() = prefs.getString("tmdb_token", "").orEmpty()
-        set(value) { prefs.edit().putString("tmdb_token", value.trim()).apply() }
+        get() = vault.get("tmdb")
+        set(value) { vault.put("tmdb",value) }
 }
