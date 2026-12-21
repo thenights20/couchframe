@@ -61,15 +61,16 @@ class PublicTorrentLiveTest {
             }
             // Decode actual video from the partial prefix, not from the full movie or an HTTP webseed.
             val frame=File.createTempFile("framextv-licensed-frame-",".png")
+            val ffmpegLog=File.createTempFile("framextv-ffmpeg-",".log")
             try {
                 val process=ProcessBuilder("ffmpeg","-nostdin","-v","error","-y","-i",temp.absolutePath,
-                    "-frames:v","1",frame.absolutePath).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+                    "-frames:v","1",frame.absolutePath).redirectErrorStream(true).redirectOutput(ffmpegLog).start()
                 try{
                     assertTrue("FFmpeg timed out",process.waitFor(30,TimeUnit.SECONDS))
-                    assertTrue("Partial bytes did not produce a video frame",frame.length()>0)
+                    assertTrue("Partial bytes did not produce a video frame: "+ffmpegLog.readText().takeLast(2000),frame.length()>0)
                     println("PUBLIC_DECODE frameBytes=${frame.length()} (JVM engine + FFmpeg, not Android Media3)")
                 } finally {process.destroyForcibly()}
-            } finally {frame.delete()}
+            } finally {frame.delete();ffmpegLog.delete()}
         } finally {temp.delete()}
     }
 }
