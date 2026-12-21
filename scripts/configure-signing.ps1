@@ -9,14 +9,16 @@ $key = Join-Path $dir "framextv-release.p12"
 $cert = Join-Path $dir "framextv-release.der"
 gh auth status
 if ($LASTEXITCODE -ne 0) { throw "Execute gh auth login primeiro." }
-if (Test-Path $key) { throw "Chave já existente. Não substitua nem gere outra. Preserve a chave original." }
+if (Test-Path $key) { Write-Host "Chave existente será reutilizada. Nunca gere outra para substituir esta." }
 $secure = Read-Host "Digite uma senha longa e única para preservar a chave" -AsSecureString
 $password = [System.Net.NetworkCredential]::new("", $secure).Password
 if ($password.Length -lt 16) { throw "Use pelo menos 16 caracteres." }
 try {
     $env:FRAMEXTV_STORE_PASSWORD = $password
+    if (!(Test-Path $key)) {
     keytool -genkeypair -storetype PKCS12 -keystore $key -storepass:env FRAMEXTV_STORE_PASSWORD -keypass:env FRAMEXTV_STORE_PASSWORD -alias framextv -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=FrameXTV Release,O=FrameXTV"
     if ($LASTEXITCODE -ne 0) { throw "Falha ao gerar chave." }
+    }
     keytool -exportcert -keystore $key -storepass:env FRAMEXTV_STORE_PASSWORD -alias framextv -file $cert
     if ($LASTEXITCODE -ne 0) { throw "Falha ao exportar certificado." }
     $values = @{

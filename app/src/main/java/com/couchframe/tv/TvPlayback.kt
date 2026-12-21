@@ -40,7 +40,7 @@ class TvPlayback(context:Context,private val exo:ExoPlayer,title:String,
     private fun action(t:String,f:()->Unit)=Button(context).apply{
         text=t;isAllCaps=false;setTextColor(Color.WHITE);textSize=15f;minWidth=0;minimumWidth=0;minimumHeight=dp(44);isFocusable=true
         setPadding(dp(12),dp(3),dp(12),dp(3))
-        fun style(focused:Boolean)=GradientDrawable().apply{cornerRadius=dp(12).toFloat();setColor(if(focused)0xffac55b6.toInt() else 0x883e354f);if(focused)setStroke(dp(2),Color.WHITE)}
+        fun style(focused:Boolean)=GradientDrawable().apply{cornerRadius=dp(12).toFloat();setColor(if(focused)0xffac55b6.toInt() else 0x883e354f.toInt());if(focused)setStroke(dp(2),Color.WHITE)}
         background=style(false)
         setOnFocusChangeListener{_,focus->background=style(focus);if(focus)keepVisible()}
         setOnClickListener{keepVisible();f()}

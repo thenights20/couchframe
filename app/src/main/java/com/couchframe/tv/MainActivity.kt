@@ -63,13 +63,13 @@ class MainActivity : Activity() {
                 if(check)p.edit().putLong("last_check",now).apply()
                 if(sync)lastCloud=now
                 worker.execute{
-                    val update=if(check)runCatching{UpdateClient.latest(this)} else null
+                    val update=if(check)runCatching{UpdateClient.latest(this@MainActivity)} else null
                     val cloud=if(sync)runCatching{CloudLibrary(catalog.libraryRepo,catalog.vault.get("github")).read()} else null
                     runOnUiThread{
                         autoBusy=false
                         if(isDestroyed||isFinishing)return@runOnUiThread
-                        if(update?.isSuccess==true){availableUpdate=update.getOrNull();availableUpdate?.let{Toast.makeText(this,"Atualização do FrameXTV disponível em Configurações",Toast.LENGTH_LONG).show()}}
-                        if(cloud?.isSuccess==true){cloudEntries=cloud.getOrThrow();val count=newCloud().size;if(count>0)Toast.makeText(this,"$count conteúdo(s) no painel. Abra Sincronizar.",Toast.LENGTH_SHORT).show()}
+                        if(update?.isSuccess==true){availableUpdate=update.getOrNull();availableUpdate?.let{Toast.makeText(this@MainActivity,"Atualização do FrameXTV disponível em Configurações",Toast.LENGTH_LONG).show()}}
+                        if(cloud?.isSuccess==true){cloudEntries=cloud.getOrThrow();val count=newCloud().size;if(count>0)Toast.makeText(this@MainActivity,"$count conteúdo(s) no painel. Abra Sincronizar.",Toast.LENGTH_SHORT).show()}
                     }
                 }
             }
